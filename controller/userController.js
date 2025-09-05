@@ -115,6 +115,8 @@ export const logout = catchAsyncErrors(async (req, res, next) => {
     });
 });
 
+
+
 export const getUser = catchAsyncErrors(async (req, res, next) => {
   const user = await User.findById("673311f41a5b38d85eb3a3d7");
   res.status(200).json({
@@ -141,10 +143,13 @@ export const updateProfile = catchAsyncErrors(async (req, res, next) => {
     const user = await User.findById(req.user.id);
     const profileImageId = user.avatar.public_id;
     await cloudinary.uploader.destroy(profileImageId);
+
+    
     const newProfileImage = await cloudinary.uploader.upload(
       avatar.tempFilePath,
       {
         folder: "PORTFOLIO AVATAR",
+        resource_type: "auto", // Detects file type automatically
       }
     );
 
@@ -163,6 +168,7 @@ export const updateProfile = catchAsyncErrors(async (req, res, next) => {
     }
     const newResume = await cloudinary.uploader.upload(resume.tempFilePath, {
       folder: "PORTFOLIO RESUME",
+      resource_type: "auto", // Detects file type automatically
     });
     newUserData.resume = {
       public_id: newResume.public_id,
@@ -209,23 +215,24 @@ export const updatePassword = catchAsyncErrors(async (req, res, next) => {
   });
 });
 
-export const getUserForPortfolio = catchAsyncErrors(async (req, res, next) => {
-  const id = "663296a896e553748ab5b0be";
-  const user = await User.findById(id);
-  res.status(200).json({
-    success: true,
-    user,
-  });
-});
 
 //FORGOT PASSWORD
 export const forgotPassword = catchAsyncErrors(async (req, res, next) => {
-  const user = await User.findOne({ email: req.body.email });
+  
+  const {email} = req.body;
+  
+
+  const user = await User.findOne({ email });
+  
   if (!user) {
+    // //console.log("Email not found ",req.body.email);
     return next(new ErrorHandler("User Not Found!", 404));
   }
+
   const resetToken = user.getResetPasswordToken();
 
+  // console.log("Reset Token is : ", resetToken);
+  
   await user.save({ validateBeforeSave: false });
 
   const resetPasswordUrl = `${process.env.DASHBOARD_URL}/password/reset/${resetToken}`;
@@ -258,10 +265,12 @@ export const resetPassword = catchAsyncErrors(async (req, res, next) => {
     .createHash("sha256")
     .update(token)
     .digest("hex");
+
   const user = await User.findOne({
     resetPasswordToken,
     resetPasswordExpire: { $gt: Date.now() },
   });
+
   if (!user) {
     return next(
       new ErrorHandler(

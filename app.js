@@ -1,5 +1,7 @@
 import express from "express";
 import dotenv from "dotenv";
+dotenv.config();
+
 import cookieParser from "cookie-parser";
 import fileUpload from "express-fileupload";
 import cors from "cors";
@@ -14,39 +16,40 @@ import projectRouter from "./routes/projectRouter.js";
 
 const app = express();
 
+const PORTFOLIO_URL = process.env.PORTFOLIO_URL;  // Fix typo in env variable name
+const DASHBOARD_URL = process.env.DASHBOARD_URL;
 
-// Load all environment variables from the .env file
-dotenv.config();
+const corsOptions = {
+  origin: function (origin, callback) {
+    const allowedOrigins = [PORTFOLIO_URL, DASHBOARD_URL];
+    if (!origin || allowedOrigins.indexOf(origin) !== -1) {
+      callback(null, true);
+    } else {
+      callback(new Error('Not allowed by CORS'));
+    }
+  },
+  methods: ['GET', 'POST', 'PUT', 'DELETE'],
+  credentials: true,
+  optionsSuccessStatus: 200,
+  allowedHeaders: ['Content-Type', 'Authorization']
+};
 
-
-
-app.use(
-  cors({
-    origin: ["https://vijay021.netlify.app", "https://vssdashboard.netlify.app"],  // Allowed origins
-    methods: ["GET", "POST", "PUT", "DELETE"],  // Allowed methods
-    credentials: true,  // Allow credentials (cookies)
-  })
-);
-
-// Ensure headers for credentials are properly set
-app.use((req, res, next) => {
-  res.header("Access-Control-Allow-Credentials", "true");  // Set the credentials header to true
-  next();
-});
-
-
-
+app.use(cors(corsOptions));
 
 app.use(cookieParser());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// file uploader
+
 app.use(
   fileUpload({
     useTempFiles: true,
     tempFileDir: "/tmp/",
+    limits: { fileSize: 3 * 1024 * 1024 }, // Limit to 2MB
   })
 );
+
 
 
 app.use("/api/v1/user", userRouter);
@@ -59,5 +62,9 @@ app.use("/api/v1/project", projectRouter);
 dbConnection();
 
 app.use(errorMiddleware);
+
+app.get('/', (req, res) => {
+  res.send('<h1>Hello, Server is Running...</h1>');
+});
 
 export default app;

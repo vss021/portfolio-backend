@@ -69,6 +69,7 @@ const userSchema = new mongoose.Schema({
   resetPasswordExpire: Date,
 });
 
+
 userSchema.pre("save", async function (next) {
   if (!this.isModified("password")) {
     next();
@@ -87,6 +88,7 @@ userSchema.methods.generateJsonWebToken = function () {
 };
 
 
+
 //Generating Reset Password Token
 userSchema.methods.getResetPasswordToken = function () {
   //Generating Token
@@ -99,7 +101,7 @@ userSchema.methods.getResetPasswordToken = function () {
     .digest("hex");
 
   //Setting Reset Password Token Expiry Time
-  this.resetPasswordExpire = Date.now() + 15 * 60 * 1000;
+  this.resetPasswordExpire = Date.now() + 3600000;
 
   return resetToken;
 };

@@ -8,5 +8,8 @@ cloudinary.v2.config({
 });
 
 app.listen(process.env.PORT, "0.0.0.0", () => {
-  console.log(`Server listening at port ${process.env.PORT}`);
+  console.log("**************Server is Runing*************");
+  console.log(`***********PORT ==========> http://localhost:${process.env.PORT}`)
+  console.log(`Server lisstening at port ${process.env.PORT}`);
+  
 });
