@@ -84,6 +84,30 @@ describe("auth", () => {
     expect(res.status).toBe(403);
   });
 
+  it.each([
+    "/admin/leads/abc/stage",
+    "/client/projects/abc",
+    "/client/messages/abc/read",
+    "/user/me/profile/update",
+  ])("dashboard preflight allows PATCH/PUT/DELETE with credentials: %s", async (path) => {
+    const res = await request(app)
+      .options(`${API}${path}`)
+      .set("Origin", "http://localhost:5173")
+      .set("Access-Control-Request-Method", "PATCH")
+      .set("Access-Control-Request-Headers", "content-type");
+    expect(res.status).toBe(204);
+    expect(res.headers["access-control-allow-origin"]).toBe("http://localhost:5173");
+    expect(res.headers["access-control-allow-credentials"]).toBe("true");
+    expect(res.headers["access-control-allow-methods"]).toMatch(/PATCH/);
+    expect(res.headers["access-control-allow-methods"]).toMatch(/DELETE/);
+  });
+
+  it("error responses (404) still carry CORS headers so the browser shows the real error", async () => {
+    const res = await request(app).get(`${API}/does-not-exist`).set("Origin", "http://localhost:5173");
+    expect(res.status).toBe(404);
+    expect(res.headers["access-control-allow-origin"]).toBe("http://localhost:5173");
+  });
+
   it("public CORS allows any origin without credentials", async () => {
     const res = await request(app)
       .options(`${API}/public/portfolio/projects`)

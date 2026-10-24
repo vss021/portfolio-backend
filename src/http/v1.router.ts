@@ -6,14 +6,14 @@ import { adminRouter } from "@/modules/platform";
 import { clientPortfolioRouter, publicContactRouter, publicPortfolioRouter } from "@/modules/portfolio";
 import { clientTenantRouter, resolvePublicTenant } from "@/modules/tenants";
 import { publicKeyLimiter } from "@/shared/http/middleware/rate-limit";
-import { noStore, originGuard, publicCors, strictCors } from "@/shared/http/middleware/security";
+import { noStore, originGuard } from "@/shared/http/middleware/security";
 
 import { healthRouter } from "./health.routes";
 import { legacyRouter } from "./legacy/legacy.router";
 
 /**
- * /api/v1: composes the route FAMILIES. Each family owns its CORS policy,
- * CSRF protection and the source of tenant context:
+ * /api/v1: composes the route FAMILIES. Each family has its own CORS policy
+ * (applied app-wide by `corsPolicy`), CSRF protection and tenant source:
  *
  *   /health   any origin                      no tenant
  *   /public   any origin, NO credentials      tenant ← publishable key (X-Portfolio-Key)
@@ -34,13 +34,13 @@ export const v1Router = (): Router => {
 
   return (
     Router()
-      .use("/health", publicCors, healthRouter)
+      .use("/health", healthRouter)
       // Platform-level booking form: leads exist before any tenant, so no key.
-      .use("/public/demo-requests", publicCors, publicBookingRouter)
-      .use("/public", publicCors, publicFamily)
-      .use("/auth", strictCors, originGuard, noStore, authRouter)
-      .use("/client", strictCors, originGuard, noStore, clientFamily)
-      .use("/admin", strictCors, originGuard, noStore, authenticate, adminRouter())
-      .use(strictCors, originGuard, legacyRouter())
+      .use("/public/demo-requests", publicBookingRouter)
+      .use("/public", publicFamily)
+      .use("/auth", originGuard, noStore, authRouter)
+      .use("/client", originGuard, noStore, clientFamily)
+      .use("/admin", originGuard, noStore, authenticate, adminRouter())
+      .use(originGuard, legacyRouter())
   );
 };

@@ -32,6 +32,10 @@ export const sanitizeInput = (req: Request, _res: Response, next: NextFunction):
 
 // ── CORS: one policy per route family ────────────────────────────────────────
 
+// Browsers cache preflight answers. In development a cached answer can outlive
+// a server restart and look like a phantom CORS error, so it is disabled there.
+const PREFLIGHT_MAX_AGE = env.isProduction ? 600 : 0;
+
 /** Dashboard families (/auth, /client, legacy): exact-origin allowlist, cookies allowed. */
 export const strictCors = cors({
   origin: (origin, cb) => {
@@ -45,7 +49,7 @@ export const strictCors = cors({
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Request-Id", "X-Portfolio-Key"],
   exposedHeaders: ["X-Request-Id", "RateLimit", "RateLimit-Policy", "Deprecation"],
-  maxAge: 600,
+  maxAge: PREFLIGHT_MAX_AGE,
 });
 
 /**
@@ -59,8 +63,21 @@ export const publicCors = cors({
   methods: ["GET", "POST", "OPTIONS"],
   allowedHeaders: ["Content-Type", "X-Portfolio-Key", "X-Request-Id"],
   exposedHeaders: ["X-Request-Id", "RateLimit", "RateLimit-Policy"],
-  maxAge: 600,
+  maxAge: PREFLIGHT_MAX_AGE,
 });
+
+const PUBLIC_PATHS = ["/api/v1/public", "/api/v1/health"];
+
+/**
+ * Applies the right CORS policy by path, as the FIRST middleware of the app,
+ * so every response (including preflights, 429s, 404s and early errors)
+ * carries correct CORS headers. Otherwise the browser masks the real error
+ * as a generic CORS failure.
+ */
+export const corsPolicy = (req: Request, res: Response, next: NextFunction): void => {
+  const isPublic = PUBLIC_PATHS.some((p) => req.path === p || req.path.startsWith(`${p}/`));
+  (isPublic ? publicCors : strictCors)(req, res, next);
+};
 
 // ── CSRF ─────────────────────────────────────────────────────────────────────
 

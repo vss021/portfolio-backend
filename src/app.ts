@@ -11,7 +11,7 @@ import { registerAuditSubscriber } from "@/modules/audit";
 import { errorHandler, notFoundHandler } from "@/shared/http/middleware/error-handler";
 import { apiLimiter } from "@/shared/http/middleware/rate-limit";
 import { requestContext } from "@/shared/http/middleware/request-context";
-import { sanitizeInput } from "@/shared/http/middleware/security";
+import { corsPolicy, sanitizeInput } from "@/shared/http/middleware/security";
 import { cleanupTempFiles } from "@/shared/http/middleware/upload";
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
@@ -32,6 +32,9 @@ export const createApp = (): Application => {
 
   // 1. Correlation id + access log
   app.use(requestContext);
+
+  // 1b. CORS before anything that can respond early (rate limits, errors, 404s)
+  app.use(corsPolicy);
 
   // 2. Security headers (pure JSON API → strictest CSP)
   app.use(
