@@ -42,6 +42,24 @@ export const adminLeadRouter = Router()
     leadController.addActivity,
   )
   .post(
+    "/:id/notes",
+    authorize(P.LEADS_MANAGE),
+    validate({ params: idParamSchema, body: schemas.addNoteSchema }),
+    leadController.addNote,
+  )
+  .patch(
+    "/:id/notes/:noteId",
+    authorize(P.LEADS_MANAGE),
+    validate({ params: schemas.noteParamsSchema, body: schemas.updateNoteSchema }),
+    leadController.updateNote,
+  )
+  .delete(
+    "/:id/notes/:noteId",
+    authorize(P.LEADS_MANAGE),
+    validate({ params: schemas.noteParamsSchema }),
+    leadController.deleteNote,
+  )
+  .post(
     "/:id/provision",
     authorize(P.ONBOARDING_MANAGE),
     validate({ params: idParamSchema, body: schemas.provisionSchema }),

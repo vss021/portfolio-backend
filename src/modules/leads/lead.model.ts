@@ -22,6 +22,17 @@ export interface ILeadActivity {
   createdAt: Date;
 }
 
+/** A private note by the platform team. Editable and deletable, unlike activities. */
+export interface ILeadNote {
+  _id?: Types.ObjectId;
+  body: string;
+  pinned: boolean;
+  authorUserId?: Types.ObjectId;
+  createdAt: Date;
+  /** Set when the body was edited (not when pinned). */
+  editedAt?: Date;
+}
+
 /**
  * A prospect who asked for the service (platform-scoped: leads exist
  * BEFORE any tenant does). Holds the sales lifecycle and its history.
@@ -42,7 +53,9 @@ export interface ILead {
   /** Stage to resume to when leaving on_hold / no_response. */
   stageBeforePause?: LeadStage;
   assigneeUserId?: Types.ObjectId;
+  /** @deprecated Single legacy note; converted into `notes[0]` on first read. */
   internalNotes?: string;
+  notes: ILeadNote[];
   flags: string[];
   duplicateOfLeadId?: Types.ObjectId;
 
@@ -61,6 +74,9 @@ export interface ILead {
   provisionedAt?: Date;
   requestId?: string;
   activities: ILeadActivity[];
+  // Mongoose timestamps.
+  createdAt?: Date;
+  updatedAt?: Date;
 }
 
 const activitySchema = new Schema<ILeadActivity>(
@@ -71,6 +87,17 @@ const activitySchema = new Schema<ILeadActivity>(
     toStage: { type: String, enum: LEAD_STAGE_VALUES },
     actorUserId: { type: Schema.Types.ObjectId, ref: "User" },
     createdAt: { type: Date, default: Date.now },
+  },
+  { _id: true },
+);
+
+const noteSchema = new Schema<ILeadNote>(
+  {
+    body: { type: String, required: true, trim: true, maxlength: 5000 },
+    pinned: { type: Boolean, default: false },
+    authorUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    createdAt: { type: Date, default: Date.now },
+    editedAt: Date,
   },
   { _id: true },
 );
@@ -92,6 +119,7 @@ const leadSchema = new Schema<ILead>(
     stageBeforePause: { type: String, enum: LEAD_STAGE_VALUES },
     assigneeUserId: { type: Schema.Types.ObjectId, ref: "User" },
     internalNotes: { type: String, maxlength: 5000 },
+    notes: { type: [noteSchema], default: [] },
     flags: { type: [String], default: [] },
     duplicateOfLeadId: { type: Schema.Types.ObjectId, ref: "Lead" },
 

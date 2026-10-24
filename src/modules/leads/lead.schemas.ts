@@ -76,7 +76,6 @@ export const changeStageSchema = z.object({
 export const updateLeadSchema = z
   .object({
     assigneeUserId: z.union([z.literal(null), objectId]),
-    internalNotes: optionalText(5000),
     demo: demoSchema,
   })
   .partial();
@@ -85,6 +84,15 @@ export const addActivitySchema = z.object({
   type: z.enum(["note", "call", "email", "meeting"]),
   note: requiredText("Note", 2000),
 });
+
+export const noteParamsSchema = z.object({ id: objectId, noteId: objectId });
+
+export const addNoteSchema = z.object({ body: requiredText("Note", 5000) }).strict();
+
+export const updateNoteSchema = z
+  .object({ body: requiredText("Note", 5000).optional(), pinned: z.boolean().optional() })
+  .strict()
+  .refine((v) => v.body !== undefined || v.pinned !== undefined, { message: "Nothing to update." });
 
 export const provisionSchema = z.object({
   tenantName: requiredText("Workspace name", 120, 2),
@@ -98,4 +106,6 @@ export type ListLeadsQuery = z.infer<typeof listLeadsSchema>;
 export type ChangeStageInput = z.infer<typeof changeStageSchema>;
 export type UpdateLeadInput = z.infer<typeof updateLeadSchema>;
 export type AddActivityInput = z.infer<typeof addActivitySchema>;
+export type AddNoteInput = z.infer<typeof addNoteSchema>;
+export type UpdateNoteInput = z.infer<typeof updateNoteSchema>;
 export type ProvisionInput = z.infer<typeof provisionSchema>;

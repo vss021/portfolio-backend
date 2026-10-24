@@ -11,7 +11,7 @@ import { logger } from "@/shared/infra/logger";
 import { ROLES } from "@/shared/rbac";
 import { searchFilter, toSort } from "@/shared/validation";
 
-import { type ILead, type ILeadActivity, Lead } from "./lead.model";
+import { type ILead, type ILeadActivity, type ILeadNote, Lead } from "./lead.model";
 import {
   LEAD_STAGE,
   LEAD_STAGE_VALUES,
@@ -22,19 +22,21 @@ import {
 } from "./lead.policy";
 import {
   type AddActivityInput,
+  type AddNoteInput,
   type BookingInput,
   type ChangeStageInput,
   CURRENT_CONSENT_VERSION,
   type ListLeadsQuery,
   type ProvisionInput,
   type UpdateLeadInput,
+  type UpdateNoteInput,
 } from "./lead.schemas";
 
 const repo = new BaseRepository<ILead>(Lead);
 
 const DUPLICATE_WINDOW_DAYS = 30;
 const BOARD_COLUMN_LIMIT = 50;
-const LIST_SELECT = "-__v -activities -internalNotes";
+const LIST_SELECT = "-__v -activities -notes -internalNotes";
 const OPEN_STAGES: LeadStage[] = LEAD_STAGE_VALUES.filter(
   (s) => !([LEAD_STAGE.COMPLETED, LEAD_STAGE.REJECTED, LEAD_STAGE.CANCELLED] as LeadStage[]).includes(s),
 );
@@ -52,6 +54,17 @@ const activity = (
 
 const emit = (type: string, actor: Actor, leadId: string, metadata?: Record<string, string>) =>
   eventBus.publish({ type, actor, target: { type: "Lead", id: leadId }, ...(metadata && { metadata }) });
+
+/** One-time, idempotent: the old single `internalNotes` text becomes the first note. */
+const convertLegacyNote = async (id: string, body: string, at?: Date) => {
+  await Lead.updateOne(
+    { _id: id, internalNotes: { $exists: true }, "notes.0": { $exists: false } },
+    {
+      $push: { notes: { body: body.trim().slice(0, 5000), pinned: false, createdAt: at ?? new Date() } },
+      $unset: { internalNotes: 1 },
+    },
+  ).exec();
+};
 
 const findOrThrow = async (id: string) => {
   const lead = await Lead.findById(id).exec();
@@ -164,11 +177,34 @@ export const leadService = {
     return columns;
   },
 
+  /**
+   * Full lead for the details panel: activities newest first, notes pinned
+   * first then newest, each with the display name of who wrote it.
+   */
   async get(id: string) {
-    const lead = await Lead.findById(id).select("-__v").lean().exec();
+    let lead = await Lead.findById(id).select("-__v").lean().exec();
     if (!lead) throw ApiError.notFound("Lead");
-    lead.activities.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    return lead;
+    if (lead.internalNotes?.trim() && !lead.notes?.length) {
+      await convertLegacyNote(id, lead.internalNotes, lead.updatedAt);
+      lead = (await Lead.findById(id).select("-__v").lean().exec())!;
+    }
+    const { internalNotes: _legacy, ...rest } = lead;
+    const notes = lead.notes ?? [];
+    const names = await userService.namesByIds(
+      [...lead.activities.map((a) => a.actorUserId), ...notes.map((n) => n.authorUserId)]
+        .filter((v): v is Types.ObjectId => Boolean(v))
+        .map(String),
+    );
+    const nameOf = (userId?: Types.ObjectId) => (userId ? (names[String(userId)] ?? null) : null);
+    return {
+      ...rest,
+      activities: [...lead.activities]
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .map((a) => ({ ...a, actorName: nameOf(a.actorUserId) })),
+      notes: [...notes]
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt.getTime() - a.createdAt.getTime())
+        .map((n) => ({ ...n, authorName: nameOf(n.authorUserId) })),
+    };
   },
 
   async changeStage(id: string, input: ChangeStageInput, actor: Actor) {
@@ -212,7 +248,6 @@ export const leadService = {
   async update(id: string, input: UpdateLeadInput, actor: Actor) {
     const lead = await findOrThrow(id);
     const $set: Record<string, unknown> = {
-      ...(input.internalNotes !== undefined && { internalNotes: input.internalNotes }),
       ...(input.assigneeUserId !== undefined && { assigneeUserId: input.assigneeUserId }),
       ...demoUpdate(input.demo),
     };
@@ -241,6 +276,44 @@ export const leadService = {
       { _id: id },
       { $push: { activities: activity(input.type, actor, { note: input.note }) } },
     ).exec();
+    return leadService.get(id);
+  },
+
+  async addNote(id: string, { body }: AddNoteInput, actor: Actor) {
+    await findOrThrow(id);
+    const note: ILeadNote = {
+      body,
+      pinned: false,
+      createdAt: new Date(),
+      ...(actor.userId && { authorUserId: new Types.ObjectId(actor.userId) }),
+    };
+    await Lead.updateOne({ _id: id }, { $push: { notes: note } }, { runValidators: true }).exec();
+    await emit("lead.note_added", actor, id);
+    return leadService.get(id);
+  },
+
+  async updateNote(id: string, noteId: string, input: UpdateNoteInput, actor: Actor) {
+    const $set: Record<string, unknown> = {
+      ...(input.body !== undefined && { "notes.$.body": input.body, "notes.$.editedAt": new Date() }),
+      ...(input.pinned !== undefined && { "notes.$.pinned": input.pinned }),
+    };
+    const res = await Lead.updateOne(
+      { _id: id, "notes._id": noteId },
+      { $set },
+      { runValidators: true },
+    ).exec();
+    if (!res.matchedCount) throw ApiError.notFound("Note");
+    await emit("lead.note_updated", actor, id, { noteId });
+    return leadService.get(id);
+  },
+
+  async deleteNote(id: string, noteId: string, actor: Actor) {
+    const res = await Lead.updateOne(
+      { _id: id, "notes._id": noteId },
+      { $pull: { notes: { _id: noteId } } },
+    ).exec();
+    if (!res.matchedCount) throw ApiError.notFound("Note");
+    await emit("lead.note_deleted", actor, id, { noteId });
     return leadService.get(id);
   },
 

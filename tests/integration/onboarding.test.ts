@@ -263,3 +263,52 @@ describe("tenant administration", () => {
     expect(res.body.data.tenants.active).toBe(1);
   });
 });
+
+describe("lead notes", () => {
+  it("adds several notes with author names, pins, edits and deletes them", async () => {
+    const id = await createLead();
+    const notes = `${API}/admin/leads/${id}/notes`;
+    expect((await ops.post(notes).send({ body: "First call went well" })).status).toBe(201);
+    const second = await ops.post(notes).send({ body: "Wants a dark theme" });
+    expect(second.body.data.notes).toHaveLength(2);
+    expect(second.body.data.notes[0]).toMatchObject({ body: "Wants a dark theme", authorName: "Ops" });
+
+    const firstId = second.body.data.notes[1]._id as string;
+    const pinned = await ops.patch(`${notes}/${firstId}`).send({ pinned: true });
+    expect(pinned.body.data.notes[0]._id).toBe(firstId); // pinned first
+
+    const edited = await ops.patch(`${notes}/${firstId}`).send({ body: "First call went very well" });
+    expect(edited.body.data.notes[0]).toMatchObject({ body: "First call went very well", pinned: true });
+    expect(edited.body.data.notes[0].editedAt).toBeTruthy();
+
+    const deleted = await ops.delete(`${notes}/${firstId}`);
+    expect(deleted.body.data.notes).toHaveLength(1);
+    expect((await ops.delete(`${notes}/${firstId}`)).status).toBe(404);
+  });
+
+  it("validates input and hides notes from list projections", async () => {
+    const id = await createLead();
+    expect((await ops.post(`${API}/admin/leads/${id}/notes`).send({ body: " " })).status).toBe(400);
+    await ops.post(`${API}/admin/leads/${id}/notes`).send({ body: "Private" });
+    const table = await ops.get(`${API}/admin/leads`);
+    expect(table.body.data[0].notes).toBeUndefined();
+  });
+
+  it("converts a legacy single internalNotes text into the first note", async () => {
+    const id = await createLead();
+    await Lead.updateOne({ _id: id }, { $set: { internalNotes: "Old note" } });
+    const res = await ops.get(`${API}/admin/leads/${id}`);
+    expect(res.body.data.notes).toHaveLength(1);
+    expect(res.body.data.notes[0].body).toBe("Old note");
+    expect(res.body.data.internalNotes).toBeUndefined();
+    expect((await Lead.findById(id).lean())?.internalNotes).toBeUndefined();
+  });
+
+  it("activities carry the actor's name", async () => {
+    const id = await createLead();
+    const res = await ops
+      .post(`${API}/admin/leads/${id}/activities`)
+      .send({ type: "call", note: "Left voicemail" });
+    expect(res.body.data.activities[0]).toMatchObject({ type: "call", actorName: "Ops" });
+  });
+});

@@ -133,13 +133,18 @@ Every route checks a platform permission. Client Admins get `403`.
 | GET    | `/admin/leads/board`             | `leads:read`              | Kanban view: every stage with its `total` and up to 50 newest cards (`?q`)                                                                     |
 | GET    | `/admin/leads/:id`               | `leads:read`              | Full lead incl. activity timeline (newest first)                                                                                               |
 | PATCH  | `/admin/leads/:id/stage`         | `leads:manage`            | `{ stage, reason?, note?, demo? }`. Validated transition, see data-flow §9                                                                     |
-| PATCH  | `/admin/leads/:id`               | `leads:manage`            | `{ internalNotes?, assigneeUserId?, demo? }`                                                                                                   |
+| PATCH  | `/admin/leads/:id`               | `leads:manage`            | `{ assigneeUserId?, demo? }`                                                                                                                   |
 | POST   | `/admin/leads/:id/activities`    | `leads:manage`            | `{ type: "note" \| "call" \| "email" \| "meeting", note }`                                                                                     |
+| POST   | `/admin/leads/:id/notes`         | `leads:manage`            | `{ body }` (≤ 5000 chars) → full lead                                                                                                          |
+| PATCH  | `/admin/leads/:id/notes/:noteId` | `leads:manage`            | `{ body?, pinned? }`; editing the body sets `editedAt` → full lead                                                                             |
+| DELETE | `/admin/leads/:id/notes/:noteId` | `leads:manage`            | → full lead; 404 if the note does not exist                                                                                                    |
 | POST   | `/admin/leads/:id/provision`     | `onboarding:manage`       | `{ tenantName, tenantSlug, adminName?, adminEmail? }` → tenant + Client Admin + profile + key. Returns the temporary password and key **once** |
 | GET    | `/admin/tenants`                 | `tenants:read:any`        | `?status&q&page&limit&sort`                                                                                                                    |
 | GET    | `/admin/tenants/:id`             | `tenants:read:any`        | Metadata + key metadata (never content)                                                                                                        |
 | PATCH  | `/admin/tenants/:id/status`      | `tenants:manage:any`      | `{ status, reason?, publicAccessEnabled? }`. Policy transitions only; a reason is required to suspend/offboard; archiving revokes keys         |
 | POST   | `/admin/tenants/:id/keys/rotate` | `tenant:key:rotate`       | `{ reason }` → new token, shown once; old keys stay valid for 24 h                                                                             |
+
+In `GET /admin/leads/:id`, `activities` (an append-only log, newest first) carry `actorName`. `notes` (private and editable) are sorted pinned first, then newest, and carry `authorName`. A lead with the old single `internalNotes` text has it converted into its first note the first time it is read. List and board responses never include activities or notes.
 
 ## Legacy routes (deprecated)
 

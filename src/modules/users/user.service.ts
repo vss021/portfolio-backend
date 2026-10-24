@@ -222,6 +222,17 @@ export const userService = {
     await User.deleteOne({ _id: id }).exec();
   },
 
+  /** Display names for showing who did what (missing ids are simply absent). */
+  async namesByIds(ids: string[]): Promise<Record<string, string>> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return {};
+    const users = await User.find({ _id: { $in: unique } })
+      .select("fullName")
+      .lean()
+      .exec();
+    return Object.fromEntries(users.map((u) => [String(u._id), u.fullName]));
+  },
+
   exists(filter: { email?: string; role?: Role }): Promise<boolean> {
     return User.exists(filter)
       .exec()

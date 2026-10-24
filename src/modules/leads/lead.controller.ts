@@ -4,16 +4,22 @@ import { actorOf, asyncHandler, respond } from "@/shared/http";
 
 import {
   type AddActivityInput,
+  type AddNoteInput,
   type BookingInput,
   type ChangeStageInput,
   type ListLeadsQuery,
   type ProvisionInput,
   type UpdateLeadInput,
+  type UpdateNoteInput,
 } from "./lead.schemas";
 import { leadService } from "./lead.service";
 
 interface IdParams {
   id: string;
+}
+
+interface NoteParams extends IdParams {
+  noteId: string;
 }
 
 export const leadController = {
@@ -52,6 +58,21 @@ export const leadController = {
   addActivity: asyncHandler(async (req: Request<IdParams, unknown, AddActivityInput>, res: Response) => {
     const data = await leadService.addActivity(req.params.id, req.body, actorOf(req));
     respond(res, 201, { message: "Activity recorded.", data });
+  }),
+
+  addNote: asyncHandler(async (req: Request<IdParams, unknown, AddNoteInput>, res: Response) => {
+    const data = await leadService.addNote(req.params.id, req.body, actorOf(req));
+    respond(res, 201, { message: "Note added.", data });
+  }),
+
+  updateNote: asyncHandler(async (req: Request<NoteParams, unknown, UpdateNoteInput>, res: Response) => {
+    const data = await leadService.updateNote(req.params.id, req.params.noteId, req.body, actorOf(req));
+    respond(res, 200, { message: "Note updated.", data });
+  }),
+
+  deleteNote: asyncHandler(async (req: Request<NoteParams>, res: Response) => {
+    const data = await leadService.deleteNote(req.params.id, req.params.noteId, actorOf(req));
+    respond(res, 200, { message: "Note deleted.", data });
   }),
 
   provision: asyncHandler(async (req: Request<IdParams, unknown, ProvisionInput>, res: Response) => {
