@@ -1,0 +1,48 @@
+import mongoose, { Schema, type Types } from "mongoose";
+
+import {
+  type ContentPublishing,
+  contentPublishingPlugin,
+  mediaFileSchema,
+  serializationPlugin,
+} from "@/shared/database";
+import { type MediaFile } from "@/shared/infra/media-storage";
+import { tenantScopedPlugin } from "@/shared/tenancy";
+
+export const DEPLOYED_VALUES = ["Yes", "No"] as const;
+
+export interface IProject extends ContentPublishing {
+  tenantId: Types.ObjectId;
+  title: string;
+  slug: string;
+  description: string;
+  gitRepoLink: string;
+  projectLink?: string;
+  technologies: string;
+  stack: string;
+  deployed: (typeof DEPLOYED_VALUES)[number];
+  projectBanner: MediaFile;
+}
+
+const projectSchema = new Schema<IProject>(
+  {
+    title: { type: String, required: true, trim: true, maxlength: 200 },
+    slug: { type: String, required: true, lowercase: true, trim: true, maxlength: 100 },
+    description: { type: String, required: true, trim: true, maxlength: 10_000 },
+    gitRepoLink: { type: String, required: true, trim: true },
+    projectLink: { type: String, trim: true },
+    technologies: { type: String, required: true, trim: true, maxlength: 1000 },
+    stack: { type: String, required: true, trim: true, maxlength: 100 },
+    deployed: { type: String, required: true },
+    projectBanner: { type: mediaFileSchema, required: true },
+  },
+  { timestamps: true },
+);
+
+projectSchema.plugin(tenantScopedPlugin);
+projectSchema.plugin(contentPublishingPlugin);
+// Slugs are unique per tenant, not globally.
+projectSchema.index({ tenantId: 1, slug: 1 }, { unique: true });
+serializationPlugin(projectSchema);
+
+export const Project = mongoose.model<IProject>("Project", projectSchema);

@@ -1,4 +1,4 @@
-import mongoose, { Schema, Types } from "mongoose";
+import mongoose, { Schema, type Types } from "mongoose";
 
 export type ActorType = "user" | "system" | "api_key";
 
@@ -29,7 +29,7 @@ const auditEventSchema = new Schema<IAuditEvent>(
     reason: { type: String, maxlength: 500 },
     metadata: { type: Schema.Types.Mixed },
   },
-  { timestamps: { createdAt: true, updatedAt: false }, versionKey: false }
+  { timestamps: { createdAt: true, updatedAt: false }, versionKey: false },
 );
 
 auditEventSchema.index({ tenantId: 1, createdAt: -1 });

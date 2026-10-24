@@ -1,5 +1,8 @@
-import "dotenv/config";
+import dotenv from "dotenv";
 import { z } from "zod";
+
+// Tests control their environment explicitly and must not inherit a developer's .env.
+if (process.env.NODE_ENV !== "test") dotenv.config();
 
 /**
  * Single source of truth for configuration. The process refuses to boot with

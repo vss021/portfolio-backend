@@ -1,0 +1,122 @@
+# API reference
+
+Base URL: `/api/v1` · JSON in/out (multipart for file uploads) · every response carries `X-Request-Id`.
+
+## Conventions
+
+| Topic              | Rule                                                                                                                                                                                                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Success**        | `{ "success": true, "message"?, "data"?, "meta"? }`                                                                                                                                                                                                                 |
+| **Error**          | `{ "success": false, "code", "message", "errors"?: [{ field, message }], "requestId" }`. Branch on `code`.                                                                                                                                                          |
+| **Lists**          | `?page=1&limit=20&sort=-createdAt&q=text`. `limit` ≤ 100, `sort` from a per-resource allowlist (prefix `-` = descending), `q` = case-insensitive contains on the resource's search fields. `meta` = `{ page, limit, total, totalPages, hasNextPage, hasPrevPage }`. |
+| **Session auth**   | httpOnly `token` cookie set by `/auth/login` (send with `credentials: "include"`), or `Authorization: Bearer <jwt>`.                                                                                                                                                |
+| **Public auth**    | `X-Portfolio-Key: pk_…` header. Never put it in the URL.                                                                                                                                                                                                            |
+| **CSRF**           | Cookie-authenticated `POST/PUT/PATCH/DELETE` must come from an allowlisted `Origin` (browsers send it automatically).                                                                                                                                               |
+| **Content status** | `status: "draft" \| "published"`. New content defaults to **draft** (legacy routes default to published).                                                                                                                                                           |
+| **Files**          | `multipart/form-data`, one file per field, MIME and size checked per field (see each endpoint).                                                                                                                                                                     |
+
+### Error codes
+
+| Code                    | HTTP | Meaning                                                                 |
+| ----------------------- | ---- | ----------------------------------------------------------------------- |
+| `VALIDATION_FAILED`     | 400  | Body/query/params/file failed validation. `errors[]` lists every field. |
+| `BAD_REQUEST`           | 400  | Malformed request (e.g. invalid JSON)                                   |
+| `UNAUTHENTICATED`       | 401  | No/invalid/expired session, or bad credentials                          |
+| `INVALID_PORTFOLIO_KEY` | 401  | Missing, malformed, revoked or expired publishable key                  |
+| `FORBIDDEN`             | 403  | Authenticated but lacking the permission, or no tenant workspace        |
+| `ORIGIN_NOT_ALLOWED`    | 403  | CORS/CSRF origin check failed, or origin not allowed for the key        |
+| `TENANT_READ_ONLY`      | 403  | Tenant status (suspended/offboarding) disables changes                  |
+| `NOT_FOUND`             | 404  | Route or record not found, **including another tenant's record**        |
+| `CONFLICT`              | 409  | Uniqueness violation (e.g. duplicate slug or email)                     |
+| `PAYLOAD_TOO_LARGE`     | 413  | File or body too large                                                  |
+| `ACCOUNT_LOCKED`        | 423  | Too many failed logins (15 min)                                         |
+| `RATE_LIMITED`          | 429  | Rate limit hit (see `RateLimit` headers)                                |
+| `INTERNAL`              | 500  | Bug. Quote `requestId`.                                                 |
+
+## Health
+
+| Method | Path            | Notes                                   |
+| ------ | --------------- | --------------------------------------- |
+| GET    | `/health`       | Liveness                                |
+| GET    | `/health/ready` | 200 when MongoDB is connected, else 503 |
+
+## Public (`X-Portfolio-Key` required)
+
+Read-only, **published** content of the key's tenant, with allowlisted fields. Any origin; no cookies.
+
+| Method | Path                                               | Notes                                                                                               |
+| ------ | -------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| GET    | `/public/portfolio/profile`                        | `contactEmail`/`phone` only if the owner enabled `showContactDetails`                               |
+| GET    | `/public/portfolio/projects`                       | sort: `sortOrder` (default), `createdAt`, `title`, `updatedAt` · search: title, technologies, stack |
+| GET    | `/public/portfolio/projects/:idOrSlug`             | By ObjectId or slug                                                                                 |
+| GET    | `/public/portfolio/skills` · `/:id`                | sort: `sortOrder`, `createdAt`, `title`, `proficiency`                                              |
+| GET    | `/public/portfolio/timelines` · `/:id`             | sort: `sortOrder`, `createdAt`, `title`                                                             |
+| GET    | `/public/portfolio/software-applications` · `/:id` | sort: `sortOrder`, `createdAt`, `name`                                                              |
+| POST   | `/public/contact-messages`                         | `{ senderName, senderEmail?, subject, message }` · 5/hour per tenant+IP                             |
+
+```bash
+curl -H "X-Portfolio-Key: $KEY" "http://localhost:4000/api/v1/public/portfolio/projects?limit=6"
+```
+
+## Auth
+
+| Method | Path                          | Access               | Body / notes                                                                                |
+| ------ | ----------------------------- | -------------------- | ------------------------------------------------------------------------------------------- |
+| POST   | `/auth/login`                 | public, rate-limited | `{ email, password }` → user view + cookie                                                  |
+| POST   | `/auth/logout`                | any                  | clears the cookie                                                                           |
+| GET    | `/auth/me`                    | session              | `{ user, permissions[], tenant }`. Use `permissions` to drive UI.                           |
+| PUT    | `/auth/password`              | session              | `{ currentPassword, newPassword, confirmNewPassword }` → new cookie; older sessions revoked |
+| POST   | `/auth/password/forgot`       | public, rate-limited | `{ email }` → always the same response                                                      |
+| POST   | `/auth/password/reset/:token` | public, rate-limited | `{ password, confirmPassword }` → cookie                                                    |
+
+Password policy: 8–128 characters with a lowercase letter, an uppercase letter and a digit.
+
+## Client workspace (session + tenant-scoped)
+
+Tenant = the signed-in Client Admin's tenant. Super Admins get `403`.
+
+| Method | Path                        | Permission              | Notes                                                                                                                                                                                                                                                                |
+| ------ | --------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/client/tenant`            | `tenant:dashboard:read` | Name, slug, status, settings                                                                                                                                                                                                                                         |
+| GET    | `/client/tenant-key`        | `tenant:key:read`       | Key **metadata** only                                                                                                                                                                                                                                                |
+| GET    | `/client/portfolio/profile` | `portfolio:read`        |                                                                                                                                                                                                                                                                      |
+| PATCH  | `/client/portfolio/profile` | `portfolio:write`       | Any subset of: `fullName, headline, aboutMe, contactEmail, phone, showContactDetails, portfolioURL, githubURL, instagramURL, twitterURL, linkedInURL, facebookURL, seoTitle, seoDescription` · files: `avatar` (image ≤3 MB), `resume` (pdf/doc/docx/png/jpeg ≤5 MB) |
+| GET    | `/client/{resource}`        | `portfolio:read`        | Includes drafts                                                                                                                                                                                                                                                      |
+| GET    | `/client/{resource}/:id`    | `portfolio:read`        |                                                                                                                                                                                                                                                                      |
+| POST   | `/client/{resource}`        | `portfolio:write`       | See fields below                                                                                                                                                                                                                                                     |
+| PATCH  | `/client/{resource}/:id`    | `portfolio:write`       | Any subset of the create fields                                                                                                                                                                                                                                      |
+| DELETE | `/client/{resource}/:id`    | `portfolio:write`       | Also deletes the media asset                                                                                                                                                                                                                                         |
+| GET    | `/client/messages`          | `messages:read`         | `?isRead=true\|false` · sort `-createdAt` default                                                                                                                                                                                                                    |
+| PATCH  | `/client/messages/:id/read` | `messages:read`         | `{ isRead?: boolean }` (default true)                                                                                                                                                                                                                                |
+| DELETE | `/client/messages/:id`      | `messages:delete`       |                                                                                                                                                                                                                                                                      |
+
+`{resource}` and create fields (all also accept `status`, `sortOrder`):
+
+| Resource                | Fields                                                                                             | File                                               |
+| ----------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `projects`              | `title, slug?, description, gitRepoLink, projectLink?, technologies, stack, deployed: "Yes"\|"No"` | `projectBanner` image ≤5 MB (required on create)   |
+| `skills`                | `title, proficiency (0–100)`                                                                       | `svg` svg/png/jpeg/webp ≤1 MB (required on create) |
+| `timelines`             | `title, description, from, to?`                                                                    | –                                                  |
+| `software-applications` | `name`                                                                                             | `svg` ≤1 MB (required on create)                   |
+
+Project slugs are generated from the title (unique per tenant) unless given; renaming does not change the slug.
+
+## Legacy routes (deprecated)
+
+Kept only for the pre-v1 frontend. They respond with `Deprecation: true` and the old keys (`projects`, `user`, …). Same validation, permissions and tenant isolation as v1.
+
+| Legacy                                                                                    | Use instead                                                                       |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `GET /project/getall`, `/skill/getall`, `/timeline/getall`, `/softwareapplication/getall` | `GET /public/portfolio/{resource}` (site) or `GET /client/{resource}` (dashboard) |
+| `GET /project/get/:id`                                                                    | `GET /public/portfolio/projects/:idOrSlug` or `GET /client/projects/:id`          |
+| `POST /{x}/add` · `PUT /{x}/update/:id` · `DELETE /{x}/delete/:id`                        | `POST` · `PATCH` · `DELETE /client/{resource}[/:id]`                              |
+| `POST /message/send`                                                                      | `POST /public/contact-messages`                                                   |
+| `GET /message/getall` · `DELETE /message/delete/:id`                                      | `GET /client/messages` · `DELETE /client/messages/:id`                            |
+| `POST /user/login` · `GET\|POST /user/logout`                                             | `POST /auth/login` · `POST /auth/logout`                                          |
+| `GET /user/me` (identity + profile merged)                                                | `GET /auth/me` + `GET /client/portfolio/profile`                                  |
+| `GET /user/portfolio`                                                                     | `GET /public/portfolio/profile`                                                   |
+| `PUT /user/me/profile/update`                                                             | `PATCH /client/portfolio/profile`                                                 |
+| `PUT /user/password/update`                                                               | `PUT /auth/password`                                                              |
+| `POST /user/password/forgot` · `PUT /user/password/reset/:token`                          | `POST /auth/password/forgot` · `POST /auth/password/reset/:token`                 |
+
+Legacy public reads without a key are served from `LEGACY_PUBLIC_TENANT_ID`. If it's unset, they fail closed with `INVALID_PORTFOLIO_KEY`.

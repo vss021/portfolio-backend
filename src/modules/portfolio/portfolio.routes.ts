@@ -1,0 +1,92 @@
+import { type RequestHandler, Router } from "express";
+
+import { requireTenantAccess } from "@/modules/tenants";
+import { contactLimiter } from "@/shared/http/middleware/rate-limit";
+import { publicCache } from "@/shared/http/middleware/security";
+import { validateFiles } from "@/shared/http/middleware/upload";
+import { validate } from "@/shared/http/middleware/validate";
+import { authorize, type Permission, PERMISSIONS } from "@/shared/rbac";
+import { idParamSchema } from "@/shared/validation";
+
+import { clientContentRouter, type ContentResource, publicContentRouter } from "./content/content.resource";
+import { messageController } from "./messages/message.controller";
+import { listMessagesSchema, markReadSchema, sendMessageSchema } from "./messages/message.schemas";
+import { profileController } from "./profile/profile.controller";
+import { PROFILE_FILE_RULES, updateProfileSchema } from "./profile/profile.schemas";
+import { projectResource } from "./projects/project.resource";
+import { skillResource } from "./skills/skill.resource";
+import { softwareApplicationResource } from "./software-applications/software-application.resource";
+import { timelineResource } from "./timelines/timeline.resource";
+
+/** Every content type exposed by the portfolio. Add a resource here to get public + client routes. */
+export const CONTENT_RESOURCES: readonly ContentResource[] = [
+  projectResource,
+  skillResource,
+  timelineResource,
+  softwareApplicationResource,
+];
+
+const P = PERMISSIONS;
+
+/** Permission + tenant-status guard pairs for the client workspace. */
+export const tenantGuards = {
+  read: (permission: Permission = P.PORTFOLIO_READ): RequestHandler[] => [
+    authorize(permission),
+    requireTenantAccess("read"),
+  ],
+  write: (permission: Permission = P.PORTFOLIO_WRITE): RequestHandler[] => [
+    authorize(permission),
+    requireTenantAccess("write"),
+  ],
+};
+
+/**
+ * Mounted at /public/portfolio, after `resolvePublicTenant`. Published data only.
+ */
+export const publicPortfolioRouter = (): Router => {
+  const router = Router().use(publicCache()).get("/profile", profileController.getPublic);
+  for (const resource of CONTENT_RESOURCES) router.use(resource.path, publicContentRouter(resource));
+  return router;
+};
+
+/** Mounted at /public/contact-messages, after `resolvePublicTenant`. */
+export const publicContactRouter = (): Router =>
+  Router().post("/", contactLimiter, validate({ body: sendMessageSchema }), messageController.send);
+
+/**
+ * Mounted at /client, after `authenticate`. Tenant scope comes from the
+ * session via `requireTenantAccess`; no route accepts a tenant id.
+ */
+export const clientPortfolioRouter = (): Router => {
+  const router = Router()
+    .get("/portfolio/profile", ...tenantGuards.read(), profileController.get)
+    .patch(
+      "/portfolio/profile",
+      ...tenantGuards.write(),
+      validateFiles(PROFILE_FILE_RULES),
+      validate({ body: updateProfileSchema }),
+      profileController.update,
+    )
+    .get(
+      "/messages",
+      ...tenantGuards.read(P.MESSAGES_READ),
+      validate({ query: listMessagesSchema }),
+      messageController.list,
+    )
+    .patch(
+      "/messages/:id/read",
+      ...tenantGuards.read(P.MESSAGES_READ),
+      validate({ params: idParamSchema, body: markReadSchema }),
+      messageController.markRead,
+    )
+    .delete(
+      "/messages/:id",
+      ...tenantGuards.write(P.MESSAGES_DELETE),
+      validate({ params: idParamSchema }),
+      messageController.remove,
+    );
+
+  const guards = { read: tenantGuards.read(), write: tenantGuards.write() };
+  for (const resource of CONTENT_RESOURCES) router.use(resource.path, clientContentRouter(resource, guards));
+  return router;
+};

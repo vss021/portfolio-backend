@@ -1,38 +1,47 @@
-import os from "os";
 import compression from "compression";
 import cookieParser from "cookie-parser";
-import express, { Application } from "express";
+import express, { type Application } from "express";
 import fileUpload from "express-fileupload";
 import helmet from "helmet";
-import { env } from "./config/env";
-import { errorMiddleware, notFoundHandler } from "./middlewares/error.middleware";
-import { apiLimiter } from "./middlewares/rateLimit.middleware";
-import { requestLogger } from "./middlewares/requestLogger.middleware";
-import { sanitizeInput } from "./middlewares/security.middleware";
-import { cleanupTempFiles } from "./middlewares/upload.middleware";
-import apiRoutes from "./routes";
+import os from "os";
 
+import { env } from "@/config/env";
+import { v1Router } from "@/http/v1.router";
+import { registerAuditSubscriber } from "@/modules/audit";
+import { errorHandler, notFoundHandler } from "@/shared/http/middleware/error-handler";
+import { apiLimiter } from "@/shared/http/middleware/rate-limit";
+import { requestContext } from "@/shared/http/middleware/request-context";
+import { sanitizeInput } from "@/shared/http/middleware/security";
+import { cleanupTempFiles } from "@/shared/http/middleware/upload";
+
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Builds the Express application. Pure composition, no I/O: the server
+ * (main.ts) owns the database connection and process lifecycle, which lets
+ * tests create the app directly.
+ *
+ * Middleware order is the request lifecycle; see docs/request-lifecycle.md.
+ */
 export const createApp = (): Application => {
-  const app = express();
+  registerAuditSubscriber();
 
+  const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", env.TRUST_PROXY);
 
-  // ── Observability ─────────────────────────────────────────────────────────
-  app.use(requestLogger);
+  // 1. Correlation id + access log
+  app.use(requestContext);
 
-  // ── Security headers ───────────────────────────────────────────────
-  // Pure JSON API: no HTML is served, so the strictest CSP is safe.
+  // 2. Security headers (pure JSON API → strictest CSP)
   app.use(
     helmet({
       contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } },
       crossOriginResourcePolicy: { policy: "same-site" },
-    })
+    }),
   );
-  // CORS is applied per route family (see routes/index.ts).
 
-  // ── Parsing ───────────────────────────────────────────────────────────────
-  // JSON bodies are small; large payloads only come in as multipart files.
+  // 3. Parsing: small JSON bodies; large payloads arrive only as multipart files
   app.use(compression());
   app.use(cookieParser());
   app.use(express.json({ limit: "100kb" }));
@@ -41,22 +50,27 @@ export const createApp = (): Application => {
     fileUpload({
       useTempFiles: true,
       tempFileDir: os.tmpdir(),
-      limits: { fileSize: 5 * 1024 * 1024, files: 2, fields: 30 },
+      limits: { fileSize: MAX_UPLOAD_BYTES, files: 2, fields: 30 },
       abortOnLimit: true,
-      responseOnLimit: JSON.stringify({ success: false, message: "File is too large (max 5 MB)." }),
+      responseOnLimit: JSON.stringify({
+        success: false,
+        code: "PAYLOAD_TOO_LARGE",
+        message: "File is too large (max 5 MB).",
+      }),
       safeFileNames: true,
       preserveExtension: 4,
-    })
+    }),
   );
   app.use(cleanupTempFiles);
   app.use(sanitizeInput);
 
-  // ── Routes ────────────────────────────────────────────────────────────────
+  // 4. Routes (CORS, CSRF and tenant resolution are applied per route family)
   app.use("/api", apiLimiter);
-  app.use("/api/v1", apiRoutes);
+  app.use("/api/v1", v1Router());
 
+  // 5. Errors: always last
   app.use(notFoundHandler);
-  app.use(errorMiddleware);
+  app.use(errorHandler);
 
   return app;
 };
