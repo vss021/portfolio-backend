@@ -134,6 +134,11 @@ export const userService = {
     return res.matchedCount > 0;
   },
 
+  /** Compensation for a failed provisioning only. */
+  async removeById(id: string): Promise<void> {
+    await User.deleteOne({ _id: id }).exec();
+  },
+
   exists(filter: { email?: string; role?: Role }): Promise<boolean> {
     return User.exists(filter)
       .exec()

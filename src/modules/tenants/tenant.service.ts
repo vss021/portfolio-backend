@@ -45,4 +45,17 @@ export const tenantService = {
     const tenant = await Tenant.create(data);
     return { id: String(tenant._id), name: tenant.name, slug: tenant.slug };
   },
+
+  async isSlugTaken(slug: string): Promise<boolean> {
+    return (await Tenant.exists({ slug }).exec()) !== null;
+  },
+
+  async setPrimaryAdmin(tenantId: string, userId: string): Promise<void> {
+    await Tenant.updateOne({ _id: tenantId }, { $set: { primaryAdminUserId: userId } }).exec();
+  },
+
+  /** Compensation for a failed provisioning only; tenants are otherwise never hard-deleted. */
+  async removeUnprovisioned(tenantId: string): Promise<void> {
+    await Tenant.deleteOne({ _id: tenantId }).exec();
+  },
 };

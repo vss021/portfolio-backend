@@ -8,6 +8,7 @@ export {
   TENANT_STATUS_VALUES,
   type TenantStatus,
 } from "./tenant.policy";
-export { clientTenantRouter } from "./tenant.routes";
+export { adminTenantRouter, clientTenantRouter } from "./tenant.routes";
 export { tenantService } from "./tenant.service";
 export { PORTFOLIO_KEY_HEADER, requireTenantAccess, resolvePublicTenant } from "./tenant-access.middleware";
+export { tenantAdminService } from "./tenant-admin.service";

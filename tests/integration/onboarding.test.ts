@@ -1,0 +1,257 @@
+/**
+ * Booking → lead lifecycle → provisioning → tenant management (PRD §4, FR-001..028).
+ */
+import request from "supertest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { Lead } from "@/modules/leads/lead.model";
+import { Tenant } from "@/modules/tenants/tenant.model";
+import { User } from "@/modules/users/user.model";
+
+import {
+  API,
+  app,
+  clearDb,
+  loginAs,
+  makeSuperAdmin,
+  makeTenant,
+  startDb,
+  stopDb,
+} from "../support/factories";
+
+type Agent = Awaited<ReturnType<typeof loginAs>>;
+
+const booking = {
+  name: "Jane Prospect",
+  email: "jane@prospect.test",
+  portfolioName: "Jane Designs",
+  profession: "Designer",
+  message: "I need a portfolio.",
+  consent: true,
+};
+
+let ops: Agent;
+
+beforeAll(startDb);
+afterAll(stopDb);
+beforeEach(async () => {
+  await clearDb();
+  ops = await makeSuperAdmin();
+});
+
+const submit = (body: Record<string, unknown> = booking) =>
+  request(app).post(`${API}/public/demo-requests`).set("Origin", "https://anywhere.example").send(body);
+
+const createLead = async (): Promise<string> => {
+  await submit();
+  const lead = await Lead.findOne({ email: booking.email }).sort({ createdAt: -1 }).lean();
+  return String(lead!._id);
+};
+
+const move = (id: string, body: Record<string, unknown>) =>
+  ops.patch(`${API}/admin/leads/${id}/stage`).send(body);
+
+/** Walks a fresh lead to `approved` through every required step. */
+const approvedLead = async (): Promise<string> => {
+  const id = await createLead();
+  expect((await move(id, { stage: "contacted", note: "Called, interested" })).status).toBe(200);
+  expect((await move(id, { stage: "demo", demo: { scheduledAt: "2030-01-01T10:00:00Z" } })).status).toBe(200);
+  const approved = await move(id, { stage: "approved", demo: { status: "completed", outcome: "Loved it" } });
+  expect(approved.status).toBe(200);
+  return id;
+};
+
+describe("public booking form", () => {
+  it("creates a new_request lead from any origin, without a portfolio key", async () => {
+    const res = await submit();
+    expect(res.status).toBe(201);
+    const lead = await Lead.findOne({ email: booking.email }).lean();
+    expect(lead?.stage).toBe("new_request");
+    expect(lead?.consentVersion).toBeTruthy();
+    expect(lead?.activities[0]?.type).toBe("created");
+    // A booking never creates a tenant or user (PRD §4.2).
+    expect(await Tenant.countDocuments()).toBe(0);
+    expect(await User.countDocuments({ email: booking.email })).toBe(0);
+  });
+
+  it("requires consent and validates input", async () => {
+    const res = await submit({ ...booking, consent: false, email: "nope" });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("VALIDATION_FAILED");
+    expect(res.body.errors.map((e: { field: string }) => e.field)).toEqual(
+      expect.arrayContaining(["body.email", "body.consent"]),
+    );
+  });
+
+  it("flags likely duplicates instead of dropping them", async () => {
+    await submit();
+    await submit();
+    const leads = await Lead.find({ email: booking.email }).sort({ createdAt: 1 }).lean();
+    expect(leads).toHaveLength(2);
+    expect(leads[1]?.flags).toContain("possible_duplicate");
+  });
+
+  it("silently drops honeypot submissions with an identical response", async () => {
+    const res = await submit({ ...booking, website: "http://spam" });
+    expect(res.status).toBe(201);
+    expect(await Lead.countDocuments()).toBe(0);
+  });
+});
+
+describe("admin access control", () => {
+  it("Client Admins and anonymous callers cannot reach /admin", async () => {
+    const tenant = await makeTenant("Alpha");
+    const client = await loginAs(tenant.email);
+    expect((await client.get(`${API}/admin/leads`)).status).toBe(403);
+    expect((await client.get(`${API}/admin/dashboard`)).status).toBe(403);
+    expect((await request(app).get(`${API}/admin/leads`)).status).toBe(401);
+  });
+});
+
+describe("lead lifecycle", () => {
+  it("enforces required data for each stage", async () => {
+    const id = await createLead();
+    expect((await move(id, { stage: "contacted" })).body.code).toBe("VALIDATION_FAILED"); // note required
+    expect((await move(id, { stage: "contacted", note: "Emailed" })).status).toBe(200);
+    expect((await move(id, { stage: "demo" })).body.code).toBe("VALIDATION_FAILED"); // schedule required
+    expect((await move(id, { stage: "demo", demo: { scheduledAt: "2030-01-01T10:00:00Z" } })).status).toBe(
+      200,
+    );
+    expect((await move(id, { stage: "approved" })).body.code).toBe("VALIDATION_FAILED"); // demo not completed
+    expect((await move(id, { stage: "approved", demo: { status: "completed" } })).status).toBe(200);
+
+    const lead = await Lead.findById(id).lean();
+    expect(lead?.approval?.approvedAt).toBeTruthy();
+    expect(lead?.activities.filter((a) => a.type === "stage_change")).toHaveLength(3);
+  });
+
+  it("rejects invalid transitions with CONFLICT", async () => {
+    const id = await createLead();
+    const skip = await move(id, { stage: "approved", demo: { status: "completed" } });
+    expect(skip.status).toBe(409);
+    const complete = await move(id, { stage: "completed" });
+    expect(complete.status).toBe(409); // only provisioning completes a lead
+  });
+
+  it("pauses with a reason and resumes to the previous stage", async () => {
+    const id = await createLead();
+    await move(id, { stage: "contacted", note: "Called" });
+    expect((await move(id, { stage: "on_hold" })).body.code).toBe("VALIDATION_FAILED");
+    expect((await move(id, { stage: "on_hold", reason: "Client travelling" })).status).toBe(200);
+    expect((await move(id, { stage: "demo", demo: { scheduledAt: "2030-01-01" } })).status).toBe(409);
+    expect((await move(id, { stage: "contacted" })).status).toBe(200); // resume
+  });
+
+  it("serves a board grouped by stage and a filtered table", async () => {
+    const a = await createLead();
+    await submit({ ...booking, email: "other@prospect.test", name: "Other" });
+    await move(a, { stage: "contacted", note: "Called" });
+
+    const board = await ops.get(`${API}/admin/leads/board`);
+    const column = (stage: string) => board.body.data.find((c: { stage: string }) => c.stage === stage);
+    expect(column("new_request").total).toBe(1);
+    expect(column("contacted").total).toBe(1);
+
+    const table = await ops.get(`${API}/admin/leads?stage=contacted`);
+    expect(table.body.meta.total).toBe(1);
+    expect(table.body.data[0].activities).toBeUndefined(); // list projection stays light
+  });
+});
+
+describe("provisioning", () => {
+  it("creates tenant, client admin, profile and key; completes the lead; is not repeatable", async () => {
+    const id = await approvedLead();
+    const res = await ops
+      .post(`${API}/admin/leads/${id}/provision`)
+      .send({ tenantName: "Jane Designs", tenantSlug: "jane-designs" });
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.lead.stage).toBe("completed");
+    expect(res.body.data.publishableKey).toMatch(/^pk_/);
+    const { email, temporaryPassword } = res.body.data.credentials;
+    expect(email).toBe(booking.email);
+
+    const tenant = await Tenant.findOne({ slug: "jane-designs" }).lean();
+    expect(tenant?.status).toBe("provisioning");
+    expect(String(tenant?.approvedLeadId)).toBe(id);
+
+    // The new Client Admin can sign in and work in their (provisioning) workspace.
+    const client = await loginAs(email, temporaryPassword);
+    const me = await client.get(`${API}/auth/me`);
+    expect(me.body.data.tenant.slug).toBe("jane-designs");
+    expect((await client.get(`${API}/client/portfolio/profile`)).body.data.fullName).toBe(booking.name);
+
+    const again = await ops
+      .post(`${API}/admin/leads/${id}/provision`)
+      .send({ tenantName: "Again", tenantSlug: "x-two" });
+    expect(again.status).toBe(409);
+    expect(await Tenant.countDocuments()).toBe(1);
+  });
+
+  it("refuses unapproved leads and rolls back on conflicts", async () => {
+    const id = await createLead();
+    const early = await ops
+      .post(`${API}/admin/leads/${id}/provision`)
+      .send({ tenantName: "Jane", tenantSlug: "j-early" });
+    expect(early.status).toBe(409);
+
+    const approved = await approvedLead();
+    await User.create({
+      fullName: "Taken",
+      email: "taken@x.test",
+      password: "Str0ngPassw0rd!",
+      role: "super_admin",
+    });
+    const clash = await ops
+      .post(`${API}/admin/leads/${approved}/provision`)
+      .send({ tenantName: "Jane", tenantSlug: "j-clash", adminEmail: "taken@x.test" });
+    expect(clash.status).toBe(409);
+    expect(await Tenant.countDocuments({ slug: "j-clash" })).toBe(0);
+  });
+});
+
+describe("tenant administration", () => {
+  it("lists tenants, activates, and suspends with a reason", async () => {
+    const t = await makeTenant("Alpha", { status: "provisioning" });
+    const list = await ops.get(`${API}/admin/tenants?status=provisioning`);
+    expect(list.body.meta.total).toBe(1);
+
+    const activate = await ops.patch(`${API}/admin/tenants/${t.tenantId}/status`).send({ status: "active" });
+    expect(activate.status).toBe(200);
+    expect(activate.body.data.status).toBe("active");
+
+    expect(
+      (await ops.patch(`${API}/admin/tenants/${t.tenantId}/status`).send({ status: "suspended" })).status,
+    ).toBe(400);
+    const suspend = await ops
+      .patch(`${API}/admin/tenants/${t.tenantId}/status`)
+      .send({ status: "suspended", reason: "Unpaid", publicAccessEnabled: false });
+    expect(suspend.body.data.status).toBe("suspended");
+
+    // Suspended + hidden: the public key no longer serves the portfolio.
+    const pub = await request(app).get(`${API}/public/portfolio/projects`).set("X-Portfolio-Key", t.key);
+    expect(pub.status).toBe(404);
+
+    expect(
+      (await ops.patch(`${API}/admin/tenants/${t.tenantId}/status`).send({ status: "provisioning" })).status,
+    ).toBe(409);
+  });
+
+  it("rotates a tenant key and returns the new token once", async () => {
+    const t = await makeTenant("Alpha");
+    const res = await ops.post(`${API}/admin/tenants/${t.tenantId}/keys/rotate`).send({ reason: "Leaked" });
+    expect(res.status).toBe(201);
+    expect(res.body.data.token).toMatch(/^pk_/);
+    // The old key keeps working during the grace window.
+    const pub = await request(app).get(`${API}/public/portfolio/projects`).set("X-Portfolio-Key", t.key);
+    expect(pub.status).toBe(200);
+  });
+
+  it("dashboard aggregates leads and tenants", async () => {
+    await createLead();
+    await makeTenant("Alpha");
+    const res = await ops.get(`${API}/admin/dashboard`);
+    expect(res.body.data.leads.counts.new_request).toBe(1);
+    expect(res.body.data.tenants.active).toBe(1);
+  });
+});

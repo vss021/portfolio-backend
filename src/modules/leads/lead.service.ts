@@ -1,0 +1,363 @@
+import crypto from "crypto";
+import { type FilterQuery, Types, type UpdateQuery } from "mongoose";
+
+import { profileService } from "@/modules/portfolio";
+import { TENANT_STATUS, tenantKeyService, tenantService } from "@/modules/tenants";
+import { userService } from "@/modules/users";
+import { BaseRepository } from "@/shared/database";
+import { type Actor, eventBus } from "@/shared/events";
+import { ApiError } from "@/shared/http";
+import { logger } from "@/shared/infra/logger";
+import { ROLES } from "@/shared/rbac";
+import { searchFilter, toSort } from "@/shared/validation";
+
+import { type ILead, type ILeadActivity, Lead } from "./lead.model";
+import {
+  LEAD_STAGE,
+  LEAD_STAGE_VALUES,
+  LEAD_TRANSITIONS,
+  type LeadStage,
+  PAUSED_STAGES,
+  REASON_REQUIRED,
+} from "./lead.policy";
+import {
+  type AddActivityInput,
+  type BookingInput,
+  type ChangeStageInput,
+  CURRENT_CONSENT_VERSION,
+  type ListLeadsQuery,
+  type ProvisionInput,
+  type UpdateLeadInput,
+} from "./lead.schemas";
+
+const repo = new BaseRepository<ILead>(Lead);
+
+const DUPLICATE_WINDOW_DAYS = 30;
+const BOARD_COLUMN_LIMIT = 50;
+const LIST_SELECT = "-__v -activities -internalNotes";
+const OPEN_STAGES: LeadStage[] = LEAD_STAGE_VALUES.filter(
+  (s) => !([LEAD_STAGE.COMPLETED, LEAD_STAGE.REJECTED, LEAD_STAGE.CANCELLED] as LeadStage[]).includes(s),
+);
+
+const activity = (
+  type: ILeadActivity["type"],
+  actor: Actor,
+  extra: Partial<ILeadActivity> = {},
+): ILeadActivity => ({
+  type,
+  createdAt: new Date(),
+  ...(actor.userId && { actorUserId: new Types.ObjectId(actor.userId) }),
+  ...extra,
+});
+
+const emit = (type: string, actor: Actor, leadId: string, metadata?: Record<string, string>) =>
+  eventBus.publish({ type, actor, target: { type: "Lead", id: leadId }, ...(metadata && { metadata }) });
+
+const findOrThrow = async (id: string) => {
+  const lead = await Lead.findById(id).exec();
+  if (!lead) throw ApiError.notFound("Lead");
+  return lead;
+};
+
+/** Business rule checks for a requested transition (PRD §4.2). Throws CONFLICT/VALIDATION. */
+const assertTransition = (lead: ILead, input: ChangeStageInput): void => {
+  const { stage: to } = input;
+  const from = lead.stage;
+
+  if (to === from) throw ApiError.conflict(`Lead is already in "${to}".`);
+  if (to === LEAD_STAGE.COMPLETED) {
+    throw ApiError.conflict("A lead is completed by provisioning its workspace, not by a stage change.");
+  }
+  const isResume = PAUSED_STAGES.includes(from) && lead.stageBeforePause === to;
+  if (!isResume && !LEAD_TRANSITIONS[from].includes(to)) {
+    throw ApiError.conflict(`Cannot move a lead from "${from}" to "${to}".`);
+  }
+
+  // Resuming a paused lead returns it to a stage whose entry data was already recorded.
+  if (isResume) return;
+
+  if (REASON_REQUIRED.includes(to) && !input.reason) {
+    throw ApiError.validation(`A reason is required to move a lead to "${to}".`, [
+      { field: "body.reason", message: "Reason is required." },
+    ]);
+  }
+  if (to === LEAD_STAGE.CONTACTED && !input.note) {
+    throw ApiError.validation("Record the contact attempt (who, how, outcome).", [
+      { field: "body.note", message: "Contact details are required." },
+    ]);
+  }
+  if (to === LEAD_STAGE.DEMO && !(input.demo?.scheduledAt ?? lead.demo?.scheduledAt)) {
+    throw ApiError.validation("Schedule the demo (date and time) before moving to Demo.", [
+      { field: "body.demo.scheduledAt", message: "Demo date is required." },
+    ]);
+  }
+  if (to === LEAD_STAGE.APPROVED && (input.demo?.status ?? lead.demo?.status) !== "completed") {
+    throw ApiError.validation("Mark the demo as completed (with its outcome) before approving.", [
+      { field: "body.demo.status", message: 'Demo status must be "completed".' },
+    ]);
+  }
+};
+
+const demoUpdate = (demo: ChangeStageInput["demo"]) =>
+  Object.fromEntries(Object.entries(demo ?? {}).map(([k, v]) => [`demo.${k}`, v]));
+
+export const leadService = {
+  /**
+   * Public booking request. Creates a `new_request` lead only: never a
+   * tenant or user (PRD §4.2). Likely duplicates are flagged, not dropped.
+   * Returns null when the honeypot caught a bot (caller responds identically).
+   */
+  async submit({ website, consent: _consent, ...input }: BookingInput, requestId?: string) {
+    if (website) {
+      logger.warn("Booking honeypot triggered; request dropped.", { requestId });
+      return null;
+    }
+
+    const since = new Date(Date.now() - DUPLICATE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+    const duplicate = await Lead.findOne({ email: input.email, createdAt: { $gte: since } })
+      .sort({ createdAt: -1 })
+      .select("_id")
+      .lean()
+      .exec();
+
+    const lead = await Lead.create({
+      ...input,
+      phone: input.phone || undefined,
+      consentVersion: CURRENT_CONSENT_VERSION,
+      requestId,
+      ...(duplicate && { flags: ["possible_duplicate"], duplicateOfLeadId: duplicate._id }),
+      activities: [
+        activity("created", {}, { note: "Booking form submitted", toStage: LEAD_STAGE.NEW_REQUEST }),
+      ],
+    });
+    await emit("lead.created", { requestId }, String(lead._id));
+    return { _id: String(lead._id) };
+  },
+
+  list({ page, limit, sort, q, stage, assignee }: ListLeadsQuery, actor: Actor) {
+    const filter: FilterQuery<ILead> = {
+      ...(stage && { stage }),
+      ...(assignee && { assigneeUserId: assignee === "me" ? actor.userId : assignee }),
+      ...searchFilter(q, ["name", "email", "portfolioName"]),
+    };
+    return repo.findPage({ filter, page, limit, sort: toSort(sort), select: LIST_SELECT });
+  },
+
+  /** Kanban: every stage with its total and newest cards. */
+  async board(q?: string) {
+    const search = searchFilter(q, ["name", "email", "portfolioName"]);
+    const columns = await Promise.all(
+      LEAD_STAGE_VALUES.map(async (stage) => {
+        const filter = { ...search, stage };
+        const [items, total] = await Promise.all([
+          Lead.find(filter)
+            .select(LIST_SELECT)
+            .sort({ updatedAt: -1 })
+            .limit(BOARD_COLUMN_LIMIT)
+            .lean()
+            .exec(),
+          Lead.countDocuments(filter).exec(),
+        ]);
+        return { stage, total, items };
+      }),
+    );
+    return columns;
+  },
+
+  async get(id: string) {
+    const lead = await Lead.findById(id).select("-__v").lean().exec();
+    if (!lead) throw ApiError.notFound("Lead");
+    lead.activities.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return lead;
+  },
+
+  async changeStage(id: string, input: ChangeStageInput, actor: Actor) {
+    const lead = await findOrThrow(id);
+    assertTransition(lead, input);
+
+    const from = lead.stage;
+    const to = input.stage;
+    const now = new Date();
+    const update: UpdateQuery<ILead> = {
+      $set: {
+        stage: to,
+        ...demoUpdate(input.demo),
+        ...(to === LEAD_STAGE.CONTACTED && { contactedAt: now }),
+        ...(to === LEAD_STAGE.DEMO &&
+          !input.demo?.status &&
+          !lead.demo?.status && { "demo.status": "scheduled" }),
+        ...(to === LEAD_STAGE.APPROVED && {
+          approval: {
+            approvedAt: now,
+            ...(actor.userId && { approvedBy: new Types.ObjectId(actor.userId) }),
+          },
+        }),
+        ...(PAUSED_STAGES.includes(to) && { stageBeforePause: from }),
+        ...(input.reason && { closedReason: input.reason }),
+      },
+      ...(PAUSED_STAGES.includes(from) && !PAUSED_STAGES.includes(to) && { $unset: { stageBeforePause: 1 } }),
+      $push: {
+        activities: activity("stage_change", actor, {
+          fromStage: from,
+          toStage: to,
+          note: input.reason ?? input.note ?? input.demo?.outcome,
+        }),
+      },
+    };
+    await Lead.updateOne({ _id: id }, update, { runValidators: true }).exec();
+    await emit("lead.stage_changed", actor, id, { from, to });
+    return leadService.get(id);
+  },
+
+  async update(id: string, input: UpdateLeadInput, actor: Actor) {
+    const lead = await findOrThrow(id);
+    const $set: Record<string, unknown> = {
+      ...(input.internalNotes !== undefined && { internalNotes: input.internalNotes }),
+      ...(input.assigneeUserId !== undefined && { assigneeUserId: input.assigneeUserId }),
+      ...demoUpdate(input.demo),
+    };
+    const demoChanged = Boolean(input.demo && Object.keys(input.demo).length);
+    await Lead.updateOne(
+      { _id: lead._id },
+      {
+        $set,
+        ...(demoChanged && {
+          $push: {
+            activities: activity("demo_updated", actor, {
+              note: input.demo?.outcome ?? "Demo details updated",
+            }),
+          },
+        }),
+      },
+      { runValidators: true },
+    ).exec();
+    await emit("lead.updated", actor, id);
+    return leadService.get(id);
+  },
+
+  async addActivity(id: string, input: AddActivityInput, actor: Actor) {
+    await findOrThrow(id);
+    await Lead.updateOne(
+      { _id: id },
+      { $push: { activities: activity(input.type, actor, { note: input.note }) } },
+    ).exec();
+    return leadService.get(id);
+  },
+
+  /**
+   * Approved lead → workspace (PRD FR-020..023). Creates, in order: tenant
+   * (status `provisioning`, unique per lead), Client Admin with a temporary
+   * password, initial profile, publishable key; then completes the lead.
+   *
+   * Idempotency: `Tenant.approvedLeadId` is unique, so a retry or double
+   * click cannot create a second workspace. On any failure, everything
+   * created so far is removed (compensation; local MongoDB has no
+   * multi-document transactions without a replica set).
+   */
+  async provision(id: string, input: ProvisionInput, actor: Actor) {
+    const lead = await findOrThrow(id);
+    if (lead.tenantId) throw ApiError.conflict("This lead already has a workspace.");
+    if (lead.stage !== LEAD_STAGE.APPROVED) {
+      throw ApiError.conflict("Only approved leads can be provisioned.");
+    }
+    if (await tenantService.isSlugTaken(input.tenantSlug)) {
+      throw ApiError.conflict("This workspace slug is taken.");
+    }
+
+    const adminEmail = input.adminEmail ?? lead.email;
+    if (await userService.exists({ email: adminEmail })) {
+      throw ApiError.conflict(`${adminEmail} already has an account. Use a different admin email.`);
+    }
+
+    const created: { tenantId?: string; userId?: string; profile?: boolean } = {};
+    try {
+      const tenant = await tenantService.create({
+        name: input.tenantName,
+        slug: input.tenantSlug,
+        status: TENANT_STATUS.PROVISIONING,
+        onboardingStatus: "in_progress",
+        approvedLeadId: lead._id,
+      });
+      created.tenantId = tenant.id;
+
+      // Meets the password policy; shown once to the operator to hand over securely.
+      const temporaryPassword = `Tmp-${crypto.randomBytes(9).toString("base64url")}9a`;
+      const user = await userService.create({
+        fullName: input.adminName ?? lead.name,
+        email: adminEmail,
+        password: temporaryPassword,
+        role: ROLES.CLIENT_ADMIN,
+        tenantId: new Types.ObjectId(tenant.id),
+      });
+      created.userId = user._id;
+      await tenantService.setPrimaryAdmin(tenant.id, user._id);
+
+      const ctx = { tenantId: tenant.id, source: "session" } as const;
+      await profileService.create(ctx, { fullName: lead.name, contactEmail: lead.email });
+      created.profile = true;
+
+      const key = await tenantKeyService.issue(tenant.id, { actor });
+
+      await Lead.updateOne(
+        { _id: id },
+        {
+          $set: { stage: LEAD_STAGE.COMPLETED, tenantId: tenant.id, provisionedAt: new Date() },
+          $push: {
+            activities: activity("provisioned", actor, {
+              fromStage: LEAD_STAGE.APPROVED,
+              toStage: LEAD_STAGE.COMPLETED,
+              note: `Workspace "${tenant.slug}" created for ${adminEmail}`,
+            }),
+          },
+        },
+      ).exec();
+      await emit("lead.provisioned", actor, id, { tenantId: tenant.id });
+
+      return {
+        lead: await leadService.get(id),
+        tenant,
+        credentials: { email: adminEmail, temporaryPassword },
+        publishableKey: key.token,
+      };
+    } catch (err) {
+      logger.error("Provisioning failed; rolling back", { err, leadId: id });
+      if (created.tenantId) {
+        if (created.profile) {
+          await profileService.removeForTenant({ tenantId: created.tenantId, source: "session" });
+        }
+        if (created.userId) await userService.removeById(created.userId);
+        await tenantKeyService.revokeAll(created.tenantId, { actor, reason: "provisioning rolled back" });
+        await tenantService.removeUnprovisioned(created.tenantId);
+      }
+      throw err;
+    }
+  },
+
+  /** Counts per stage + upcoming demos, for the platform dashboard. */
+  async summary() {
+    const [byStage, upcomingDemos, recent] = await Promise.all([
+      Lead.aggregate<{ _id: LeadStage; count: number }>([
+        { $group: { _id: "$stage", count: { $sum: 1 } } },
+      ]).exec(),
+      Lead.find({
+        "demo.scheduledAt": { $gte: new Date() },
+        "demo.status": "scheduled",
+        stage: { $in: OPEN_STAGES },
+      })
+        .select("name portfolioName demo stage")
+        .sort({ "demo.scheduledAt": 1 })
+        .limit(5)
+        .lean()
+        .exec(),
+      Lead.find()
+        .select("name portfolioName stage createdAt flags")
+        .sort({ createdAt: -1 })
+        .limit(5)
+        .lean()
+        .exec(),
+    ]);
+    const counts = Object.fromEntries(LEAD_STAGE_VALUES.map((s) => [s, 0])) as Record<LeadStage, number>;
+    for (const row of byStage) counts[row._id] = row.count;
+    return { counts, upcomingDemos, recent };
+  },
+};

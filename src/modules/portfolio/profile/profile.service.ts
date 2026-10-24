@@ -34,6 +34,17 @@ const discard = (ctx: TenantContext, ...media: (MediaFile | undefined)[]) =>
   Promise.all(media.map((m) => mediaStorage.remove(m?.public_id, ctx.tenantId)));
 
 export const profileService = {
+  /** Initial profile for a newly provisioned tenant. */
+  async create(ctx: TenantContext, data: { fullName: string; contactEmail?: string }) {
+    return repo.create(ctx, { ...data, showContactDetails: false, seo: {} });
+  },
+
+  /** Compensation for a failed provisioning only. */
+  async removeForTenant(ctx: TenantContext): Promise<void> {
+    const profile = await repo.findOne(ctx, {}, "_id");
+    if (profile) await repo.deleteById(ctx, String(profile._id));
+  },
+
   async get(ctx: TenantContext) {
     const profile = await repo.findOne(ctx, {}, DASHBOARD_FIELDS);
     if (!profile) throw ApiError.notFound("Portfolio profile");
