@@ -71,6 +71,21 @@ curl -H "X-Portfolio-Key: $KEY" "http://localhost:4000/api/v1/public/portfolio/p
 
 Password policy: 8–128 characters with a lowercase letter, an uppercase letter and a digit.
 
+`/auth/me` and the login response include the user's profile fields (`phone`, `jobTitle`, `bio`, `timezone`, `createdAt`) and `preferences`, so the dashboard applies the panel settings on load.
+
+## Account (session, both roles)
+
+Self-service for the signed-in user. Every route acts on the session's own user; there is no way to address another account. Requires `profile:manage:self`.
+
+| Method | Path                   | Body / notes                                                                                                                                                        |
+| ------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/account`             | user view incl. `preferences` (defaults filled in)                                                                                                                  |
+| PATCH  | `/account/profile`     | `{ fullName, phone?, jobTitle?, bio?, timezone?, email?, currentPassword? }`. `""` clears a field. Changing `email` requires `currentPassword`; a taken email → 409 |
+| PATCH  | `/account/preferences` | any subset of the preferences below; other keys keep their value → full preferences                                                                                 |
+| DELETE | `/account/preferences` | resets to defaults → full preferences                                                                                                                               |
+
+Preferences (default first): `theme` dark · light · system; `accent` violet · blue · emerald · rose · amber · slate; `density` comfortable · compact; `radius` medium · none · small · large; `fontSize` default · small · large; `sidebar` expanded · collapsed; `hourCycle` auto · h12 · h24; `landingPage` a `/dashboard/…` path (default `/dashboard`); `reduceMotion` boolean. Updates are audited as `account.profile_updated`, `account.preferences_updated` and `account.preferences_reset` (changed field names only, never values).
+
 ## Client workspace (session + tenant-scoped)
 
 Tenant = the signed-in Client Admin's tenant. Super Admins get `403`.

@@ -1,5 +1,6 @@
 import { Router } from "express";
 
+import { accountRouter } from "@/modules/account";
 import { authenticate, authRouter } from "@/modules/auth";
 import { publicBookingRouter } from "@/modules/leads";
 import { adminRouter } from "@/modules/platform";
@@ -18,6 +19,7 @@ import { legacyRouter } from "./legacy/legacy.router";
  *   /health   any origin                      no tenant
  *   /public   any origin, NO credentials      tenant ← publishable key (X-Portfolio-Key)
  *   /auth     allowlist + cookies + CSRF      no tenant
+ *   /account  allowlist + cookies + CSRF      the caller's own user (profile, panel preferences)
  *   /client   allowlist + cookies + CSRF      tenant ← authenticated session
  *   /admin    allowlist + cookies + CSRF      platform scope (Super Admin permissions)
  *   (legacy)  allowlist + cookies + CSRF      session, else key, else LEGACY_PUBLIC_TENANT_ID
@@ -39,6 +41,7 @@ export const v1Router = (): Router => {
       .use("/public/demo-requests", publicBookingRouter)
       .use("/public", publicFamily)
       .use("/auth", originGuard, noStore, authRouter)
+      .use("/account", originGuard, noStore, authenticate, accountRouter)
       .use("/client", originGuard, noStore, clientFamily)
       .use("/admin", originGuard, noStore, authenticate, adminRouter())
       .use(originGuard, legacyRouter())

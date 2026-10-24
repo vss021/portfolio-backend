@@ -5,6 +5,17 @@ import mongoose, { Schema } from "mongoose";
 import { serializationPlugin } from "@/shared/database";
 import { ROLE_VALUES, ROLES, TENANT_ROLES } from "@/shared/rbac";
 
+import {
+  DEFAULT_PREFERENCES as D,
+  PANEL_ACCENTS,
+  PANEL_DENSITIES,
+  PANEL_FONT_SIZES,
+  PANEL_HOUR_CYCLES,
+  PANEL_RADII,
+  PANEL_SIDEBARS,
+  PANEL_THEMES,
+  type PanelPreferences,
+} from "./user.preferences";
 import { type IUser, type IUserMethods, type UserModel } from "./user.types";
 
 const BCRYPT_ROUNDS = 12;
@@ -18,6 +29,21 @@ export const SENSITIVE_USER_FIELDS = [
   "lockUntil",
   "passwordChangedAt",
 ];
+
+const preferencesSchema = new Schema<PanelPreferences>(
+  {
+    theme: { type: String, enum: PANEL_THEMES, default: D.theme },
+    accent: { type: String, enum: PANEL_ACCENTS, default: D.accent },
+    density: { type: String, enum: PANEL_DENSITIES, default: D.density },
+    radius: { type: String, enum: PANEL_RADII, default: D.radius },
+    fontSize: { type: String, enum: PANEL_FONT_SIZES, default: D.fontSize },
+    sidebar: { type: String, enum: PANEL_SIDEBARS, default: D.sidebar },
+    hourCycle: { type: String, enum: PANEL_HOUR_CYCLES, default: D.hourCycle },
+    landingPage: { type: String, maxlength: 100, default: D.landingPage },
+    reduceMotion: { type: Boolean, default: D.reduceMotion },
+  },
+  { _id: false },
+);
 
 // Global login identity: email is globally unique (PRD §5.6).
 const userSchema = new Schema<IUser, UserModel, IUserMethods>(
@@ -39,6 +65,11 @@ const userSchema = new Schema<IUser, UserModel, IUserMethods>(
       },
     },
     isActive: { type: Boolean, default: true },
+    phone: { type: String, trim: true, maxlength: 30 },
+    jobTitle: { type: String, trim: true, maxlength: 100 },
+    bio: { type: String, trim: true, maxlength: 500 },
+    timezone: { type: String, trim: true, maxlength: 64 },
+    preferences: { type: preferencesSchema },
     passwordChangedAt: { type: Date, select: false },
     resetPasswordToken: { type: String, select: false },
     resetPasswordExpire: { type: Date, select: false },

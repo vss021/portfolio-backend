@@ -4,6 +4,7 @@ import { ApiError } from "@/shared/http";
 import { type Role } from "@/shared/rbac";
 
 import { User } from "./user.model";
+import { type PanelPreferences, resolvePreferences } from "./user.preferences";
 import { type IUser, type UserDocument } from "./user.types";
 
 /** Public, serialisable view of an identity. Never contains secrets. */
@@ -14,20 +15,53 @@ export interface UserView {
   role: Role;
   tenantId: string | null;
   lastLoginAt: Date | null;
+  phone: string | null;
+  jobTitle: string | null;
+  bio: string | null;
+  timezone: string | null;
+  createdAt: Date | null;
+  preferences: PanelPreferences;
 }
 
-const IDENTITY_FIELDS = "fullName email role tenantId lastLoginAt";
+export type ProfileChanges = Partial<Record<"fullName" | "phone" | "jobTitle" | "bio" | "timezone", string>>;
 
-export const toUserView = (
-  u: Pick<IUser, "fullName" | "email" | "role" | "tenantId" | "lastLoginAt"> & { _id: unknown },
-): UserView => ({
+const IDENTITY_FIELDS =
+  "fullName email role tenantId lastLoginAt phone jobTitle bio timezone createdAt preferences";
+
+type ViewSource = Pick<IUser, "fullName" | "email" | "role"> &
+  Partial<
+    Pick<
+      IUser,
+      "tenantId" | "lastLoginAt" | "phone" | "jobTitle" | "bio" | "timezone" | "createdAt" | "preferences"
+    >
+  > & { _id: unknown };
+
+export const toUserView = (u: ViewSource): UserView => ({
   _id: String(u._id),
   fullName: u.fullName,
   email: u.email,
   role: u.role,
   tenantId: u.tenantId ? String(u.tenantId) : null,
   lastLoginAt: u.lastLoginAt ?? null,
+  phone: u.phone || null,
+  jobTitle: u.jobTitle || null,
+  bio: u.bio || null,
+  timezone: u.timezone || null,
+  createdAt: u.createdAt ?? null,
+  preferences: resolvePreferences(u.preferences),
 });
+
+/** `""` clears a field; `undefined` leaves it untouched. */
+const toSetUnset = (changes: Record<string, string | undefined>) => {
+  const $set: Record<string, string> = {};
+  const $unset: Record<string, 1> = {};
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === undefined) continue;
+    if (value === "") $unset[key] = 1;
+    else $set[key] = value;
+  }
+  return { ...(Object.keys($set).length && { $set }), ...(Object.keys($unset).length && { $unset }) };
+};
 
 const hashToken = (token: string): string => crypto.createHash("sha256").update(token).digest("hex");
 
@@ -119,6 +153,55 @@ export const userService = {
       ...(changes.fullName && { fullName: changes.fullName }),
     };
     if (Object.keys($set).length) await User.updateOne({ _id: id }, { $set }, { runValidators: true }).exec();
+  },
+
+  /** Self-service personal details. Returns the updated view. */
+  async updateProfile(id: string, changes: ProfileChanges): Promise<UserView> {
+    const update = toSetUnset(changes);
+    const user = await User.findByIdAndUpdate(id, update, { new: true, runValidators: true })
+      .select(IDENTITY_FIELDS)
+      .lean()
+      .exec();
+    if (!user) throw ApiError.unauthenticated();
+    return toUserView(user);
+  },
+
+  /** Changes the sign-in email after re-checking the password. A taken email surfaces as 409. */
+  async changeEmail(id: string, email: string, currentPassword: string | undefined): Promise<void> {
+    const doc = await User.findById(id).select("+password email").exec();
+    if (!doc) throw ApiError.unauthenticated();
+    if (doc.email === email) return;
+    if (!currentPassword || !(await doc.comparePassword(currentPassword))) {
+      const message = currentPassword
+        ? "Current password is incorrect."
+        : "Enter your current password to change your email.";
+      throw ApiError.validation(message, [{ field: "currentPassword", message }]);
+    }
+    if (await User.exists({ email, _id: { $ne: id } })) {
+      throw ApiError.conflict("Another account already uses this email.");
+    }
+    doc.email = email;
+    await doc.save();
+  },
+
+  /** Merges the given preference keys; others keep their stored (or default) value. */
+  async updatePreferences(id: string, changes: Partial<PanelPreferences>): Promise<PanelPreferences> {
+    const $set = Object.fromEntries(
+      Object.entries(changes)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => [`preferences.${k}`, v as unknown]),
+    );
+    const user = await User.findByIdAndUpdate(id, { $set }, { new: true, runValidators: true })
+      .select("preferences")
+      .lean()
+      .exec();
+    if (!user) throw ApiError.unauthenticated();
+    return resolvePreferences(user.preferences);
+  },
+
+  async resetPreferences(id: string): Promise<PanelPreferences> {
+    await User.updateOne({ _id: id }, { $unset: { preferences: 1 } }).exec();
+    return resolvePreferences();
   },
 
   async create(

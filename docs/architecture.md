@@ -48,8 +48,9 @@ src/
 │   ├── health.routes.ts    Liveness + readiness
 │   └── legacy/             Deprecated pre-v1 routes + response adapter (delete the folder to remove)
 ├── modules/                Features. Each exposes a public API via index.ts
+│   ├── account/            Self-service: own profile and dashboard (panel) preferences
 │   ├── auth/               Login, sessions (JWT + cookie), password lifecycle, `authenticate`
-│   ├── users/              Identity persistence (email, password hash, role, tenant membership)
+│   ├── users/              Identity persistence (email, password hash, role, tenant, profile, preferences)
 │   ├── tenants/            Tenants, lifecycle policy, publishable keys, tenant-context middleware
 │   ├── audit/              Append-only audit log; subscribes to every domain event
 │   ├── leads/              Booking requests and the onboarding lifecycle → provisioning
