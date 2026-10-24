@@ -32,6 +32,23 @@ export const sanitizeInput = (req: Request, _res: Response, next: NextFunction):
 
 // ── CORS: one policy per route family ────────────────────────────────────────
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Dashboard origin allowlist. Production: exact match only. Development:
+ * any loopback origin is also accepted, because http://localhost:5173 and
+ * http://127.0.0.1:5173 are different origins to the browser but the same app.
+ */
+export const isAllowedOrigin = (origin: string): boolean => {
+  if (env.CORS_ORIGINS.includes(origin)) return true;
+  if (env.isProduction) return false;
+  try {
+    return LOOPBACK_HOSTS.has(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+};
+
 // Browsers cache preflight answers. In development a cached answer can outlive
 // a server restart and look like a phantom CORS error, so it is disabled there.
 const PREFLIGHT_MAX_AGE = env.isProduction ? 600 : 0;
@@ -39,7 +56,7 @@ const PREFLIGHT_MAX_AGE = env.isProduction ? 600 : 0;
 /** Dashboard families (/auth, /client, legacy): exact-origin allowlist, cookies allowed. */
 export const strictCors = cors({
   origin: (origin, cb) => {
-    if (!origin || env.CORS_ORIGINS.includes(origin)) {
+    if (!origin || isAllowedOrigin(origin)) {
       cb(null, true);
       return;
     }
@@ -90,7 +107,7 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  */
 export const originGuard = (req: Request, _res: Response, next: NextFunction): void => {
   const origin = req.headers.origin;
-  if (!SAFE_METHODS.has(req.method) && origin && !env.CORS_ORIGINS.includes(origin)) {
+  if (!SAFE_METHODS.has(req.method) && origin && !isAllowedOrigin(origin)) {
     next(new ApiError("ORIGIN_NOT_ALLOWED", "Request origin is not allowed."));
     return;
   }

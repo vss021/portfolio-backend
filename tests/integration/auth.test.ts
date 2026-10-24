@@ -102,6 +102,19 @@ describe("auth", () => {
     expect(res.headers["access-control-allow-methods"]).toMatch(/DELETE/);
   });
 
+  it("development accepts loopback aliases (127.0.0.1) but still rejects foreign origins", async () => {
+    const preflight = (origin: string) =>
+      request(app)
+        .options(`${API}/admin/leads/abc/stage`)
+        .set("Origin", origin)
+        .set("Access-Control-Request-Method", "PATCH");
+    const loopback = await preflight("http://127.0.0.1:5173");
+    expect(loopback.status).toBe(204);
+    expect(loopback.headers["access-control-allow-origin"]).toBe("http://127.0.0.1:5173");
+    const foreign = await preflight("https://evil.example");
+    expect(foreign.headers["access-control-allow-origin"]).toBeUndefined();
+  });
+
   it("error responses (404) still carry CORS headers so the browser shows the real error", async () => {
     const res = await request(app).get(`${API}/does-not-exist`).set("Origin", "http://localhost:5173");
     expect(res.status).toBe(404);
