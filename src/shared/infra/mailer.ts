@@ -19,9 +19,9 @@ export interface MailMessage {
 }
 
 export const mailer = {
-  async send({ to, subject, text, html }: MailMessage): Promise<void> {
+  send: async ({ to, subject, text, html }: MailMessage): Promise<void> => {
     await transporter.sendMail({
-      from: `"Portfolio" <${env.SMTP_MAIL}>`,
+      from: `"${env.MAIL_FROM_NAME}" <${env.SMTP_MAIL}>`,
       to,
       subject,
       text,

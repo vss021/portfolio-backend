@@ -283,4 +283,17 @@ stateDiagram-v2
 
   If any step fails, everything created so far is removed. This compensation replaces a transaction, because a standalone local MongoDB doesn't support multi-document transactions. The temporary password and key are returned once.
 
+- **Emails to the prospect** (`modules/leads/lead.notifications.ts` → `src/mail`):
+
+  | Trigger                                                              | Template                   | Content                                                                                   |
+  | -------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------- |
+  | Lead enters `demo`                                                   | `demo-scheduled`           | Date and time in the prospect's zone, meeting link, Join button                           |
+  | Demo time or link changed while in `demo` (`PATCH /admin/leads/:id`) | `demo-scheduled` (updated) | Same, headed "Your demo has been updated"                                                 |
+  | Lead enters `approved`                                               | `lead-approved`            | Confirmation plus what happens next                                                       |
+  | Provisioning succeeds                                                | `workspace-ready`          | Sign-in email, temporary password, button to `DASHBOARD_URL/login`, getting-started steps |
+  - Emails are sent after the change is saved. A mail failure never blocks or rolls back the stage change or provisioning.
+  - Each outcome is added to the lead's activity timeline: "Demo invitation emailed to …" or "… could not be emailed …". `POST …/provision` also returns `emailed: boolean`.
+  - Resuming a paused lead does not send anything.
+  - Logs never contain recipients, bodies or passwords.
+
 - **Go-live**: the client edits content while the tenant is `provisioning`, with the public site hidden. The Super Admin then activates it via `PATCH /admin/tenants/:id/status`.

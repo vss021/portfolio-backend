@@ -61,6 +61,11 @@ src/
 │       ├── projects/  skills/  timelines/  software-applications/   Content types (use content/)
 │       ├── messages/       Contact-form inbox
 │       └── portfolio.routes.ts   Public + client routers for the whole module
+├── mail/                   Transactional email (no module imports; callers pass plain data)
+│   ├── layout/             theme.ts (tokens), components.ts (button, details, callout, steps; escaping), layout.ts (shell)
+│   ├── templates/          One folder per email: index.ts (data + subject), html.ts, text.ts
+│   │                       demo-scheduled · lead-approved · workspace-ready · password-reset
+│   └── mail.service.ts     render + send; never throws (returns { sent })
 ├── shared/                 Cross-cutting building blocks (no business rules, no module imports)
 │   ├── http/               ApiError + codes, respond(), asyncHandler, actorOf, middleware/
 │   ├── rbac/               Permissions, roles → permissions, authorize()
@@ -70,7 +75,7 @@ src/
 │   ├── events/             In-process domain event bus
 │   ├── infra/              Adapters: logger (winston), mailer (nodemailer), media-storage (Cloudinary)
 │   └── types/express.d.ts  req.id / req.user / req.tenantContext typing
-├── cli/                    Ops commands (super-admin bootstrap, key management, role change)
+├── cli/                    Ops commands (super-admin bootstrap, key management, role change, mail preview)
 └── database/
     ├── migrations/         Versioned, idempotent data migrations
     └── seeds/              Local development data

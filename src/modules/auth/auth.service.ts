@@ -2,12 +2,11 @@ import bcrypt from "bcrypt";
 import crypto from "crypto";
 
 import { env } from "@/config/env";
+import { mailService, passwordReset } from "@/mail";
 import { TENANT_STATUS, tenantService } from "@/modules/tenants";
 import { toUserView, type UserDocument, userService, type UserView } from "@/modules/users";
 import { type Actor, eventBus } from "@/shared/events";
 import { ApiError } from "@/shared/http";
-import { logger } from "@/shared/infra/logger";
-import { mailer } from "@/shared/infra/mailer";
 import { permissionsFor } from "@/shared/rbac";
 
 import { type ChangePasswordInput, type LoginInput, type ResetPasswordInput } from "./auth.schemas";
@@ -109,16 +108,13 @@ export const authService = {
     await eventBus.publish({ type: "auth.password_reset_requested", actor: { ...actor, userId } });
 
     const resetUrl = `${env.DASHBOARD_URL.replace(/\/$/, "")}/password/reset/${reset.token}`;
-    try {
-      await mailer.send({
-        to: reset.user.email,
-        subject: "Portfolio Dashboard – Password Reset",
-        text: `Use the link below to reset your password. It expires in 15 minutes.\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
-      });
-    } catch (err) {
-      await userService.cancelPasswordReset(userId);
-      logger.error("Failed to send password reset email", { err, userId });
-    }
+    const { sent } = await mailService.send(passwordReset, reset.user.email, {
+      name: reset.user.fullName,
+      resetUrl,
+      expiresInMinutes: 15,
+    });
+    // A link nobody received must not stay valid.
+    if (!sent) await userService.cancelPasswordReset(userId);
   },
 
   async resetPassword(token: string, { password }: ResetPasswordInput, actor: Actor): Promise<Session> {

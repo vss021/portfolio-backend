@@ -19,7 +19,8 @@
     "db:migrate:tenancy": "tsx src/database/migrations/001-tenancy.ts",
     "cli:super-admin": "tsx src/cli/bootstrap-super-admin.ts",
     "cli:tenant-key": "tsx src/cli/tenant-key.ts",
-    "cli:set-role": "tsx src/cli/set-role.ts"
+    "cli:set-role": "tsx src/cli/set-role.ts",
+    "mail:preview": "tsx src/cli/mail-preview.ts"
   },
   "keywords": [],
   "author": "",

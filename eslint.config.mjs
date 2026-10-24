@@ -53,7 +53,7 @@ export default tseslint.config(
 
   // shared/ is the foundation: it must never depend on features or HTTP composition.
   {
-    files: ["src/shared/**/*.ts"],
+    files: ["src/shared/**/*.ts", "src/mail/**/*.ts"],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -61,7 +61,7 @@ export default tseslint.config(
           patterns: [
             {
               group: ["@/modules/**", "@/http/**"],
-              message: "shared/ must not depend on modules/ or http/.",
+              message: "shared/ and mail/ must not depend on modules/ or http/ (callers pass plain data).",
             },
           ],
         },

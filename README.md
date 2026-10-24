@@ -22,7 +22,8 @@ curl -H "X-Portfolio-Key: <printed key>" http://localhost:4000/api/v1/public/por
 ## Quality gate
 
 ```bash
-npm run check   # typecheck → eslint (type-aware + architecture rules) → prettier → tests
+npm run check          # typecheck → eslint (type-aware + architecture rules) → prettier → tests
+npm run mail:preview   # render every email template to .mail-preview/index.html (sends nothing)
 ```
 
 ## Documentation

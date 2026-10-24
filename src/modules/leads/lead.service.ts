@@ -12,6 +12,7 @@ import { ROLES } from "@/shared/rbac";
 import { searchFilter, toSort } from "@/shared/validation";
 
 import { type ILead, type ILeadActivity, type ILeadNote, Lead } from "./lead.model";
+import { leadNotifications, type SentEmail } from "./lead.notifications";
 import {
   LEAD_STAGE,
   LEAD_STAGE_VALUES,
@@ -64,6 +65,23 @@ const convertLegacyNote = async (id: string, body: string, at?: Date) => {
       $unset: { internalNotes: 1 },
     },
   ).exec();
+};
+
+/**
+ * Puts the outcome of an email on the lead's timeline, so the team can see it
+ * went out (or didn't). Never throws: it runs after the business change is
+ * committed (for provisioning, a throw here would trigger the rollback).
+ */
+const recordEmail = async (id: string, actor: Actor, email: SentEmail | null): Promise<void> => {
+  if (!email) return;
+  const note = email.result.sent
+    ? `${email.label} emailed to ${email.to}`
+    : `${email.label} could not be emailed to ${email.to}. Check the mail settings and contact them directly.`;
+  try {
+    await Lead.updateOne({ _id: id }, { $push: { activities: activity("email", actor, { note }) } }).exec();
+  } catch (err) {
+    logger.error("Could not record an email on the lead timeline", { err, leadId: id });
+  }
 };
 
 const findOrThrow = async (id: string) => {
@@ -242,6 +260,20 @@ export const leadService = {
     };
     await Lead.updateOne({ _id: id }, update, { runValidators: true }).exec();
     await emit("lead.stage_changed", actor, id, { from, to });
+
+    const resumed = PAUSED_STAGES.includes(from) && lead.stageBeforePause === to;
+    if (!resumed && (to === LEAD_STAGE.DEMO || to === LEAD_STAGE.APPROVED)) {
+      const moved = await Lead.findById(id).lean().exec();
+      if (moved) {
+        await recordEmail(
+          id,
+          actor,
+          to === LEAD_STAGE.DEMO
+            ? await leadNotifications.demoScheduled(moved)
+            : await leadNotifications.approved(moved),
+        );
+      }
+    }
     return leadService.get(id);
   },
 
@@ -252,6 +284,11 @@ export const leadService = {
       ...demoUpdate(input.demo),
     };
     const demoChanged = Boolean(input.demo && Object.keys(input.demo).length);
+    const invitationChanged =
+      lead.stage === LEAD_STAGE.DEMO &&
+      ((input.demo?.scheduledAt !== undefined &&
+        input.demo.scheduledAt.getTime() !== lead.demo?.scheduledAt?.getTime()) ||
+        (input.demo?.meetingUrl !== undefined && input.demo.meetingUrl !== (lead.demo?.meetingUrl ?? "")));
     await Lead.updateOne(
       { _id: lead._id },
       {
@@ -267,6 +304,10 @@ export const leadService = {
       { runValidators: true },
     ).exec();
     await emit("lead.updated", actor, id);
+    if (invitationChanged) {
+      const updated = await Lead.findById(id).lean().exec();
+      if (updated) await recordEmail(id, actor, await leadNotifications.demoScheduled(updated, true));
+    }
     return leadService.get(id);
   },
 
@@ -386,8 +427,18 @@ export const leadService = {
       ).exec();
       await emit("lead.provisioned", actor, id, { tenantId: tenant.id });
 
+      // After everything is committed: an email failure must not roll the workspace back.
+      const email = await leadNotifications.workspaceReady({
+        name: input.adminName ?? lead.name,
+        workspaceName: tenant.name,
+        email: adminEmail,
+        temporaryPassword,
+      });
+      await recordEmail(id, actor, email);
+
       return {
         lead: await leadService.get(id),
+        emailed: email.result.sent,
         tenant,
         credentials: { email: adminEmail, temporaryPassword },
         publishableKey: key.token,

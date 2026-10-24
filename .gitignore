@@ -24,3 +24,6 @@ dist-ssr
 *.sln
 *.sw?
 .env
+
+# Rendered email previews (npm run mail:preview)
+.mail-preview

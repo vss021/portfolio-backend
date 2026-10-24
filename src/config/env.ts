@@ -49,6 +49,8 @@ const envSchema = z.object({
   SMTP_PORT: z.coerce.number().int().positive().default(465),
   SMTP_MAIL: z.email("SMTP_MAIL must be a valid email"),
   SMTP_PASSWORD: z.string().min(1),
+  /** Sender name and brand shown in every email. */
+  MAIL_FROM_NAME: z.string().min(1).max(60).default("Portfolio Platform"),
 });
 
 const parsed = envSchema.safeParse(process.env);
