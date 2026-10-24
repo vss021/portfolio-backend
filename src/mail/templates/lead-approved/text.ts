@@ -1,15 +1,21 @@
+import { formatDateTime } from "../../layout/components";
 import type { LeadApprovedData } from ".";
 
 export const text = (d: LeadApprovedData): string =>
   [
     `Hi ${d.name},`,
     "",
-    `Thanks for joining the demo. ${d.portfolioName} is approved, and we're now setting up your workspace.`,
+    `Thanks for joining the demo. ${d.portfolioName} is approved.`,
+    "Accept your invitation and we'll create your workspace right away:",
+    "",
+    d.acceptUrl,
+    "",
+    `This invitation is personal and expires on ${formatDateTime(d.expiresAt)}.`,
     "",
     "What happens next:",
-    "  1. We create your private dashboard.",
-    "  2. You receive a second email with your sign-in link and a temporary password.",
-    "  3. You add your projects, skills and story, and publish when you're ready.",
+    "  1. Accept the invitation.",
+    "  2. Your dashboard is created and your sign-in details arrive by email.",
+    "  3. Add your projects, skills and story, and publish when you're ready.",
     "",
-    "Questions in the meantime? Just reply to this email.",
+    "Questions? Just reply to this email.",
   ].join("\n");

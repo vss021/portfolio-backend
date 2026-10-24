@@ -46,6 +46,15 @@ const createLead = async () => {
 };
 const move = (id: string, body: Record<string, unknown>) =>
   ops.patch(`${API}/admin/leads/${id}/stage`).send(body);
+/** Accepts the invitation found in the (mocked) approval email. */
+const accept = (id: string) => {
+  const token = sent()
+    .map((m) => /\/invite\/([a-f0-9]{64})/.exec(m.text)?.[1])
+    .filter(Boolean)
+    .at(-1);
+  if (!token) throw new Error(`no invitation emailed for lead ${id}`);
+  return request(app).post(`${API}/public/invitations/${token}/accept`);
+};
 const emailNotes = async (id: string) =>
   ((await Lead.findById(id).lean())?.activities ?? []).filter((a) => a.type === "email").map((a) => a.note);
 
@@ -85,21 +94,23 @@ describe("onboarding emails", () => {
     expect(sent()[0]!.html).toContain("https://meet.example/new");
   });
 
-  it("approval and provisioning email the approval and the sign-in details", async () => {
+  it("approval emails an Accept invitation link; accepting emails the sign-in details", async () => {
     const id = await createLead();
     await toDemo(id);
     await move(id, { stage: "approved", demo: { status: "completed", outcome: "Great" } });
-    expect(sent().at(-1)).toMatchObject({ to: booking.email, subject: expect.stringContaining("approved") });
+    const invite = sent().at(-1)!;
+    expect(invite).toMatchObject({ to: booking.email, subject: "You're approved! Accept your invitation" });
+    expect(invite.html).toContain("Accept invitation");
+    expect(invite.html).toMatch(/href="https?:\/\/[^"]+\/invite\/[a-f0-9]{64}"/);
+    expect(await emailNotes(id)).toContain(`Invitation emailed to ${booking.email}`);
 
-    const res = await ops
-      .post(`${API}/admin/leads/${id}/provision`)
-      .send({ tenantName: "Jane Designs", tenantSlug: "jane-designs" });
+    const res = await accept(id);
     expect(res.status).toBe(201);
     expect(res.body.data.emailed).toBe(true);
 
     const welcome = sent().at(-1)!;
     expect(welcome).toMatchObject({ to: booking.email, subject: "Your Jane Designs dashboard is ready" });
-    expect(welcome.html).toContain(res.body.data.credentials.temporaryPassword);
+    expect(welcome.html).toMatch(/Tmp-[\w-]+9a/); // the temporary password
     expect(welcome.html).toMatch(/href="https?:\/\/[^"]+\/login"/);
     expect(await emailNotes(id)).toEqual(
       expect.arrayContaining([`Sign-in details emailed to ${booking.email}`]),
@@ -115,12 +126,11 @@ describe("onboarding emails", () => {
       expect((await emailNotes(id))[0]).toMatch(/could not be emailed/);
 
       await move(id, { stage: "approved", demo: { status: "completed", outcome: "Great" } });
-      const res = await ops
-        .post(`${API}/admin/leads/${id}/provision`)
-        .send({ tenantName: "Jane Designs", tenantSlug: "jane-designs" });
+      expect((await emailNotes(id)).at(-1)).toMatch(/^Invitation could not be emailed/);
+      const res = await accept(id);
       expect(res.status).toBe(201);
       expect(res.body.data.emailed).toBe(false);
-      expect(res.body.data.lead.stage).toBe("completed");
+      expect((await Lead.findById(id).lean())?.stage).toBe("completed");
     } finally {
       send.mockReset();
       send.mockResolvedValue(undefined);

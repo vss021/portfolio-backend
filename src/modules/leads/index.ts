@@ -8,5 +8,5 @@ export {
   PAUSED_STAGES,
   PIPELINE_STAGES,
 } from "./lead.policy";
-export { adminLeadRouter, publicBookingRouter } from "./lead.routes";
+export { adminLeadRouter, publicBookingRouter, publicInvitationRouter } from "./lead.routes";
 export { leadService } from "./lead.service";

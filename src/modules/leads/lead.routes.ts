@@ -1,6 +1,7 @@
 import { Router } from "express";
 
-import { bookingLimiter } from "@/shared/http/middleware/rate-limit";
+import { bookingLimiter, invitationLimiter } from "@/shared/http/middleware/rate-limit";
+import { noStore } from "@/shared/http/middleware/security";
 import { validate } from "@/shared/http/middleware/validate";
 import { authorize, PERMISSIONS } from "@/shared/rbac";
 import { idParamSchema } from "@/shared/validation";
@@ -59,9 +60,20 @@ export const adminLeadRouter = Router()
     validate({ params: schemas.noteParamsSchema }),
     leadController.deleteNote,
   )
+  // No provisioning route: a workspace is created only when the client accepts the invitation.
   .post(
-    "/:id/provision",
+    "/:id/invitation",
     authorize(P.ONBOARDING_MANAGE),
-    validate({ params: idParamSchema, body: schemas.provisionSchema }),
-    leadController.provision,
+    validate({ params: idParamSchema }),
+    leadController.resendInvitation,
+  );
+
+/** Mounted at /public/invitations: the client opens and accepts the emailed invitation (no session, no key). */
+export const publicInvitationRouter = Router()
+  .use(invitationLimiter, noStore)
+  .get("/:token", validate({ params: schemas.invitationParamsSchema }), leadController.getInvitation)
+  .post(
+    "/:token/accept",
+    validate({ params: schemas.invitationParamsSchema }),
+    leadController.acceptInvitation,
   );

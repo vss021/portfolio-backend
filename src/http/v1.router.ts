@@ -2,7 +2,7 @@ import { Router } from "express";
 
 import { accountRouter } from "@/modules/account";
 import { authenticate, authRouter } from "@/modules/auth";
-import { publicBookingRouter } from "@/modules/leads";
+import { publicBookingRouter, publicInvitationRouter } from "@/modules/leads";
 import { adminRouter } from "@/modules/platform";
 import { clientPortfolioRouter, publicContactRouter, publicPortfolioRouter } from "@/modules/portfolio";
 import { clientTenantRouter, resolvePublicTenant } from "@/modules/tenants";
@@ -39,6 +39,7 @@ export const v1Router = (): Router => {
       .use("/health", healthRouter)
       // Platform-level booking form: leads exist before any tenant, so no key.
       .use("/public/demo-requests", publicBookingRouter)
+      .use("/public/invitations", publicInvitationRouter)
       .use("/public", publicFamily)
       .use("/auth", originGuard, noStore, authRouter)
       .use("/account", originGuard, noStore, authenticate, accountRouter)

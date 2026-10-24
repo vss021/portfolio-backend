@@ -12,7 +12,7 @@ export interface SentEmail {
   result: MailResult;
 }
 
-const loginUrl = (): string => `${env.DASHBOARD_URL.replace(/\/$/, "")}/login`;
+const dashboardUrl = (path: string): string => `${env.DASHBOARD_URL.replace(/\/$/, "")}${path}`;
 
 /**
  * Emails sent to a prospect as their lead moves through onboarding. Each
@@ -34,22 +34,28 @@ export const leadNotifications = {
     return { label: updated ? "Demo update" : "Demo invitation", to: lead.email, result };
   },
 
-  async approved(lead: LeadLike): Promise<SentEmail> {
+  /** Approval + one-time invitation link (accepting it creates the workspace). */
+  async approved(lead: LeadLike, invitation: { token: string; expiresAt: Date }): Promise<SentEmail> {
     const result = await mailService.send(leadApproved, lead.email, {
       name: lead.name,
       portfolioName: lead.portfolioName,
+      acceptUrl: dashboardUrl(`/invite/${invitation.token}`),
+      expiresAt: invitation.expiresAt,
     });
-    return { label: "Approval email", to: lead.email, result };
+    return { label: "Invitation", to: lead.email, result };
   },
 
-  /** Sign-in link + temporary password, sent once the workspace exists. */
+  /** Sign-in link + temporary password, sent once the client accepted and the workspace exists. */
   async workspaceReady(input: {
     name: string;
     workspaceName: string;
     email: string;
     temporaryPassword: string;
   }): Promise<SentEmail> {
-    const result = await mailService.send(workspaceReady, input.email, { ...input, loginUrl: loginUrl() });
+    const result = await mailService.send(workspaceReady, input.email, {
+      ...input,
+      loginUrl: dashboardUrl("/login"),
+    });
     return { label: "Sign-in details", to: input.email, result };
   },
 };

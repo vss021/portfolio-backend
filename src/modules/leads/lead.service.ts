@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { type FilterQuery, Types, type UpdateQuery } from "mongoose";
 
-import { profileService } from "@/modules/portfolio";
+import { profileService, slugify } from "@/modules/portfolio";
 import { TENANT_STATUS, tenantKeyService, tenantService } from "@/modules/tenants";
 import { userService } from "@/modules/users";
 import { BaseRepository } from "@/shared/database";
@@ -28,7 +28,6 @@ import {
   type ChangeStageInput,
   CURRENT_CONSENT_VERSION,
   type ListLeadsQuery,
-  type ProvisionInput,
   type UpdateLeadInput,
   type UpdateNoteInput,
 } from "./lead.schemas";
@@ -97,7 +96,7 @@ const assertTransition = (lead: ILead, input: ChangeStageInput): void => {
 
   if (to === from) throw ApiError.conflict(`Lead is already in "${to}".`);
   if (to === LEAD_STAGE.COMPLETED) {
-    throw ApiError.conflict("A lead is completed by provisioning its workspace, not by a stage change.");
+    throw ApiError.conflict("A lead is completed only when the client accepts their invitation.");
   }
   const isResume = PAUSED_STAGES.includes(from) && lead.stageBeforePause === to;
   if (!isResume && !LEAD_TRANSITIONS[from].includes(to)) {
@@ -131,6 +130,144 @@ const assertTransition = (lead: ILead, input: ChangeStageInput): void => {
 
 const demoUpdate = (demo: ChangeStageInput["demo"]) =>
   Object.fromEntries(Object.entries(demo ?? {}).map(([k, v]) => [`demo.${k}`, v]));
+
+const INVITATION_TTL_DAYS = 14;
+const hashToken = (token: string): string => crypto.createHash("sha256").update(token).digest("hex");
+
+/** Creates a fresh one-time invitation (any previous link stops working) and emails it. */
+const sendInvitation = async (id: string, actor: Actor): Promise<void> => {
+  const token = crypto.randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + INVITATION_TTL_DAYS * 86_400_000);
+  await Lead.updateOne(
+    { _id: id },
+    { $set: { invitation: { tokenHash: hashToken(token), sentAt: new Date(), expiresAt } } },
+  ).exec();
+  const lead = await Lead.findById(id).lean().exec();
+  if (lead) await recordEmail(id, actor, await leadNotifications.approved(lead, { token, expiresAt }));
+};
+
+const invitationError = (reason: "invalid" | "used" | "expired") =>
+  reason === "expired"
+    ? new ApiError(
+        "INVITATION_EXPIRED",
+        "This invitation has expired. Reply to our email and we'll send you a new one.",
+      )
+    : new ApiError(
+        "INVITATION_INVALID",
+        reason === "used"
+          ? "This invitation has already been accepted. Sign in to your dashboard instead."
+          : "This invitation link is not valid. Check that you used the full link from the email.",
+      );
+
+/** The approved lead behind a still-valid invitation token. */
+const findInvitation = async (token: string) => {
+  const lead = await Lead.findOne({ "invitation.tokenHash": hashToken(token.toLowerCase()) }).exec();
+  if (!lead) throw invitationError("invalid");
+  if (lead.invitation?.acceptedAt || lead.tenantId) throw invitationError("used");
+  if (lead.stage !== LEAD_STAGE.APPROVED) throw invitationError("invalid");
+  if (!lead.invitation?.expiresAt || lead.invitation.expiresAt.getTime() < Date.now()) {
+    throw invitationError("expired");
+  }
+  return lead;
+};
+
+/** "Jane Designs" → "jane-designs", then "jane-designs-2", … until free (tenant slugs are unique). */
+const freeTenantSlug = async (name: string): Promise<string> => {
+  let base = slugify(name).slice(0, 50).replace(/-+$/, "");
+  if (base.length < 3) base = `${base || "my"}-workspace`;
+  for (let n = 1; n <= 50; n++) {
+    const candidate = n === 1 ? base : `${base}-${n}`;
+    if (!(await tenantService.isSlugTaken(candidate))) return candidate;
+  }
+  return `${base}-${crypto.randomBytes(3).toString("hex")}`;
+};
+
+/**
+ * Accepted invitation → workspace (PRD FR-020..023). Creates, in order:
+ * tenant (status `provisioning`, unique per lead, named after the portfolio),
+ * Client Admin with a temporary password, initial profile, publishable key;
+ * then completes the lead and emails the sign-in details.
+ *
+ * Idempotency: `Tenant.approvedLeadId` is unique, so a retry cannot create a
+ * second workspace. On any failure, everything created so far is removed
+ * (compensation; local MongoDB has no multi-document transactions without a
+ * replica set).
+ */
+const provisionWorkspace = async (lead: ILead & { _id: Types.ObjectId }, actor: Actor) => {
+  const id = String(lead._id);
+  if (await userService.exists({ email: lead.email })) {
+    throw ApiError.conflict(
+      `An account already exists for ${lead.email}. Reply to our email and we'll sort it out.`,
+    );
+  }
+
+  const created: { tenantId?: string; userId?: string; profile?: boolean } = {};
+  try {
+    const tenant = await tenantService.create({
+      name: lead.portfolioName,
+      slug: await freeTenantSlug(lead.portfolioName),
+      status: TENANT_STATUS.PROVISIONING,
+      onboardingStatus: "in_progress",
+      approvedLeadId: lead._id,
+    });
+    created.tenantId = tenant.id;
+
+    // Meets the password policy; emailed to the client, who changes it after signing in.
+    const temporaryPassword = `Tmp-${crypto.randomBytes(9).toString("base64url")}9a`;
+    const user = await userService.create({
+      fullName: lead.name,
+      email: lead.email,
+      password: temporaryPassword,
+      role: ROLES.CLIENT_ADMIN,
+      tenantId: new Types.ObjectId(tenant.id),
+    });
+    created.userId = user._id;
+    await tenantService.setPrimaryAdmin(tenant.id, user._id);
+
+    const ctx = { tenantId: tenant.id, source: "session" } as const;
+    await profileService.create(ctx, { fullName: lead.name, contactEmail: lead.email });
+    created.profile = true;
+
+    await tenantKeyService.issue(tenant.id, { actor });
+
+    await Lead.updateOne(
+      { _id: id },
+      {
+        $set: { stage: LEAD_STAGE.COMPLETED, tenantId: tenant.id, provisionedAt: new Date() },
+        $push: {
+          activities: activity("provisioned", actor, {
+            fromStage: LEAD_STAGE.APPROVED,
+            toStage: LEAD_STAGE.COMPLETED,
+            note: `Invitation accepted by the client. Workspace "${tenant.slug}" created for ${lead.email}.`,
+          }),
+        },
+      },
+    ).exec();
+    await emit("lead.invitation_accepted", actor, id, { tenantId: tenant.id });
+
+    // After everything is committed: an email failure must not roll the workspace back.
+    const email = await leadNotifications.workspaceReady({
+      name: lead.name,
+      workspaceName: tenant.name,
+      email: lead.email,
+      temporaryPassword,
+    });
+    await recordEmail(id, actor, email);
+
+    return { email: lead.email, workspaceName: tenant.name, emailed: email.result.sent };
+  } catch (err) {
+    logger.error("Provisioning failed; rolling back", { err, leadId: id });
+    if (created.tenantId) {
+      if (created.profile) {
+        await profileService.removeForTenant({ tenantId: created.tenantId, source: "session" });
+      }
+      if (created.userId) await userService.removeById(created.userId);
+      await tenantKeyService.revokeAll(created.tenantId, { actor, reason: "provisioning rolled back" });
+      await tenantService.removeUnprovisioned(created.tenantId);
+    }
+    throw err;
+  }
+};
 
 export const leadService = {
   /**
@@ -262,18 +399,12 @@ export const leadService = {
     await emit("lead.stage_changed", actor, id, { from, to });
 
     const resumed = PAUSED_STAGES.includes(from) && lead.stageBeforePause === to;
-    if (!resumed && (to === LEAD_STAGE.DEMO || to === LEAD_STAGE.APPROVED)) {
+    if (!resumed && to === LEAD_STAGE.DEMO) {
       const moved = await Lead.findById(id).lean().exec();
-      if (moved) {
-        await recordEmail(
-          id,
-          actor,
-          to === LEAD_STAGE.DEMO
-            ? await leadNotifications.demoScheduled(moved)
-            : await leadNotifications.approved(moved),
-        );
-      }
+      if (moved) await recordEmail(id, actor, await leadNotifications.demoScheduled(moved));
     }
+    // Approval emails the client an invitation; accepting it is what completes the lead.
+    if (!resumed && to === LEAD_STAGE.APPROVED) await sendInvitation(id, actor);
     return leadService.get(id);
   },
 
@@ -358,101 +489,46 @@ export const leadService = {
     return leadService.get(id);
   },
 
-  /**
-   * Approved lead → workspace (PRD FR-020..023). Creates, in order: tenant
-   * (status `provisioning`, unique per lead), Client Admin with a temporary
-   * password, initial profile, publishable key; then completes the lead.
-   *
-   * Idempotency: `Tenant.approvedLeadId` is unique, so a retry or double
-   * click cannot create a second workspace. On any failure, everything
-   * created so far is removed (compensation; local MongoDB has no
-   * multi-document transactions without a replica set).
-   */
-  async provision(id: string, input: ProvisionInput, actor: Actor) {
+  /** Admin: a new invitation link for an approved lead (the previous link stops working). */
+  async resendInvitation(id: string, actor: Actor) {
     const lead = await findOrThrow(id);
-    if (lead.tenantId) throw ApiError.conflict("This lead already has a workspace.");
-    if (lead.stage !== LEAD_STAGE.APPROVED) {
-      throw ApiError.conflict("Only approved leads can be provisioned.");
+    if (lead.stage !== LEAD_STAGE.APPROVED || lead.tenantId) {
+      throw ApiError.conflict("Invitations can only be sent to approved leads without a workspace.");
     }
-    if (await tenantService.isSlugTaken(input.tenantSlug)) {
-      throw ApiError.conflict("This workspace slug is taken.");
-    }
+    await sendInvitation(id, actor);
+    await emit("lead.invitation_resent", actor, id);
+    return leadService.get(id);
+  },
 
-    const adminEmail = input.adminEmail ?? lead.email;
-    if (await userService.exists({ email: adminEmail })) {
-      throw ApiError.conflict(`${adminEmail} already has an account. Use a different admin email.`);
-    }
+  /** Public: what the invitation page shows before the client accepts. */
+  async getInvitation(token: string) {
+    const lead = await findInvitation(token);
+    return {
+      name: lead.name,
+      email: lead.email,
+      portfolioName: lead.portfolioName,
+      expiresAt: lead.invitation!.expiresAt!,
+    };
+  },
 
-    const created: { tenantId?: string; userId?: string; profile?: boolean } = {};
+  /**
+   * Public: the client accepts their invitation. This is the ONLY way a lead
+   * becomes `completed`: it creates the workspace and emails the sign-in
+   * details. Claimed atomically first, so a double click or two tabs cannot
+   * provision twice; the claim is released if provisioning fails.
+   */
+  async acceptInvitation(token: string, actor: Actor) {
+    const lead = await findInvitation(token);
+    const claim = await Lead.updateOne(
+      { _id: lead._id, stage: LEAD_STAGE.APPROVED, "invitation.acceptedAt": { $exists: false } },
+      { $set: { "invitation.acceptedAt": new Date() } },
+    ).exec();
+    if (!claim.modifiedCount) throw invitationError("used");
+
     try {
-      const tenant = await tenantService.create({
-        name: input.tenantName,
-        slug: input.tenantSlug,
-        status: TENANT_STATUS.PROVISIONING,
-        onboardingStatus: "in_progress",
-        approvedLeadId: lead._id,
-      });
-      created.tenantId = tenant.id;
-
-      // Meets the password policy; shown once to the operator to hand over securely.
-      const temporaryPassword = `Tmp-${crypto.randomBytes(9).toString("base64url")}9a`;
-      const user = await userService.create({
-        fullName: input.adminName ?? lead.name,
-        email: adminEmail,
-        password: temporaryPassword,
-        role: ROLES.CLIENT_ADMIN,
-        tenantId: new Types.ObjectId(tenant.id),
-      });
-      created.userId = user._id;
-      await tenantService.setPrimaryAdmin(tenant.id, user._id);
-
-      const ctx = { tenantId: tenant.id, source: "session" } as const;
-      await profileService.create(ctx, { fullName: lead.name, contactEmail: lead.email });
-      created.profile = true;
-
-      const key = await tenantKeyService.issue(tenant.id, { actor });
-
-      await Lead.updateOne(
-        { _id: id },
-        {
-          $set: { stage: LEAD_STAGE.COMPLETED, tenantId: tenant.id, provisionedAt: new Date() },
-          $push: {
-            activities: activity("provisioned", actor, {
-              fromStage: LEAD_STAGE.APPROVED,
-              toStage: LEAD_STAGE.COMPLETED,
-              note: `Workspace "${tenant.slug}" created for ${adminEmail}`,
-            }),
-          },
-        },
-      ).exec();
-      await emit("lead.provisioned", actor, id, { tenantId: tenant.id });
-
-      // After everything is committed: an email failure must not roll the workspace back.
-      const email = await leadNotifications.workspaceReady({
-        name: input.adminName ?? lead.name,
-        workspaceName: tenant.name,
-        email: adminEmail,
-        temporaryPassword,
-      });
-      await recordEmail(id, actor, email);
-
-      return {
-        lead: await leadService.get(id),
-        emailed: email.result.sent,
-        tenant,
-        credentials: { email: adminEmail, temporaryPassword },
-        publishableKey: key.token,
-      };
+      return await provisionWorkspace(lead, actor);
     } catch (err) {
-      logger.error("Provisioning failed; rolling back", { err, leadId: id });
-      if (created.tenantId) {
-        if (created.profile) {
-          await profileService.removeForTenant({ tenantId: created.tenantId, source: "session" });
-        }
-        if (created.userId) await userService.removeById(created.userId);
-        await tenantKeyService.revokeAll(created.tenantId, { actor, reason: "provisioning rolled back" });
-        await tenantService.removeUnprovisioned(created.tenantId);
-      }
+      await Lead.updateOne({ _id: lead._id }, { $unset: { "invitation.acceptedAt": 1 } }).exec();
       throw err;
     }
   },

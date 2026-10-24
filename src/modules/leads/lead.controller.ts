@@ -8,7 +8,6 @@ import {
   type BookingInput,
   type ChangeStageInput,
   type ListLeadsQuery,
-  type ProvisionInput,
   type UpdateLeadInput,
   type UpdateNoteInput,
 } from "./lead.schemas";
@@ -16,6 +15,10 @@ import { leadService } from "./lead.service";
 
 interface IdParams {
   id: string;
+}
+
+interface TokenParams {
+  token: string;
 }
 
 interface NoteParams extends IdParams {
@@ -75,8 +78,17 @@ export const leadController = {
     respond(res, 200, { message: "Note deleted.", data });
   }),
 
-  provision: asyncHandler(async (req: Request<IdParams, unknown, ProvisionInput>, res: Response) => {
-    const data = await leadService.provision(req.params.id, req.body, actorOf(req));
-    respond(res, 201, { message: "Workspace provisioned.", data });
+  resendInvitation: asyncHandler(async (req: Request<IdParams>, res: Response) => {
+    const data = await leadService.resendInvitation(req.params.id, actorOf(req));
+    respond(res, 200, { message: "Invitation sent.", data });
+  }),
+
+  getInvitation: asyncHandler(async (req: Request<TokenParams>, res: Response) => {
+    respond(res, 200, { data: await leadService.getInvitation(req.params.token) });
+  }),
+
+  acceptInvitation: asyncHandler(async (req: Request<TokenParams>, res: Response) => {
+    const data = await leadService.acceptInvitation(req.params.token, actorOf(req));
+    respond(res, 201, { message: "Invitation accepted. Your workspace is ready.", data });
   }),
 };

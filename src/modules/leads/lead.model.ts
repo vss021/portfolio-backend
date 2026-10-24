@@ -70,6 +70,14 @@ export interface ILead {
   approval?: { approvedBy?: Types.ObjectId; approvedAt?: Date };
   closedReason?: string;
 
+  /** Emailed on approval; the client accepting it creates the workspace (the only way to complete a lead). */
+  invitation?: {
+    /** SHA-256 of the emailed token (never selected by default). */
+    tokenHash?: string;
+    sentAt?: Date;
+    expiresAt?: Date;
+    acceptedAt?: Date;
+  };
   tenantId?: Types.ObjectId;
   provisionedAt?: Date;
   requestId?: string;
@@ -137,6 +145,12 @@ const leadSchema = new Schema<ILead>(
     },
     closedReason: { type: String, maxlength: 1000 },
 
+    invitation: {
+      tokenHash: { type: String, select: false },
+      sentAt: Date,
+      expiresAt: Date,
+      acceptedAt: Date,
+    },
     tenantId: { type: Schema.Types.ObjectId, ref: "Tenant" },
     provisionedAt: Date,
     requestId: { type: String, maxlength: 64 },
@@ -150,6 +164,7 @@ leadSchema.index({ stage: 1, createdAt: -1 });
 leadSchema.index({ createdAt: -1 });
 leadSchema.index({ email: 1, createdAt: -1 });
 leadSchema.index({ "demo.scheduledAt": 1 }, { sparse: true });
+leadSchema.index({ "invitation.tokenHash": 1 }, { unique: true, sparse: true });
 
 serializationPlugin(leadSchema);
 

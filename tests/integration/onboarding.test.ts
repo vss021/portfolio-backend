@@ -1,12 +1,13 @@
 /**
- * Booking → lead lifecycle → provisioning → tenant management (PRD §4, FR-001..028).
+ * Booking → lead lifecycle → client invitation → provisioning → tenant management (PRD §4, FR-001..028).
  */
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Lead } from "@/modules/leads/lead.model";
 import { Tenant } from "@/modules/tenants/tenant.model";
 import { User } from "@/modules/users/user.model";
+import { mailer } from "@/shared/infra/mailer";
 
 import {
   API,
@@ -138,7 +139,7 @@ describe("lead lifecycle", () => {
     const skip = await move(id, { stage: "approved", demo: { status: "completed" } });
     expect(skip.status).toBe(409);
     const complete = await move(id, { stage: "completed" });
-    expect(complete.status).toBe(409); // only provisioning completes a lead
+    expect(complete.status).toBe(409); // only the client accepting the invitation completes a lead
   });
 
   it("pauses with a reason and resumes to the previous stage", async () => {
@@ -166,55 +167,113 @@ describe("lead lifecycle", () => {
   });
 });
 
-describe("provisioning", () => {
-  it("creates tenant, client admin, profile and key; completes the lead; is not repeatable", async () => {
+describe("client invitation (the only way to complete a lead)", () => {
+  /** The token from the latest approval email (the mailer is mocked in tests/setup.ts). */
+  const inviteToken = (): string => {
+    const texts = vi.mocked(mailer.send).mock.calls.map(([m]) => m.text);
+    const match = [...texts]
+      .reverse()
+      .join("\n")
+      .match(/\/invite\/([a-f0-9]{64})/);
+    if (!match) throw new Error("no invitation email sent");
+    return match[1]!;
+  };
+  const temporaryPasswordFromEmail = (): string =>
+    vi
+      .mocked(mailer.send)
+      .mock.calls.at(-1)![0]
+      .text.match(/Temporary password:\s+(\S+)/)![1]!;
+  const invitation = (token: string) => request(app).get(`${API}/public/invitations/${token}`);
+  const accept = (token: string) => request(app).post(`${API}/public/invitations/${token}/accept`);
+
+  it("approval emails an invitation; accepting it creates the workspace and completes the lead", async () => {
     const id = await approvedLead();
-    const res = await ops
-      .post(`${API}/admin/leads/${id}/provision`)
-      .send({ tenantName: "Jane Designs", tenantSlug: "jane-designs" });
+    const token = inviteToken();
 
+    const view = await invitation(token);
+    expect(view.status).toBe(200);
+    expect(view.body.data).toMatchObject({ email: booking.email, portfolioName: booking.portfolioName });
+    expect(view.headers["cache-control"]).toMatch(/no-store/);
+
+    const res = await accept(token);
     expect(res.status).toBe(201);
-    expect(res.body.data.lead.stage).toBe("completed");
-    expect(res.body.data.publishableKey).toMatch(/^pk_/);
-    const { email, temporaryPassword } = res.body.data.credentials;
-    expect(email).toBe(booking.email);
+    expect(res.body.data).toMatchObject({ email: booking.email, emailed: true });
+    expect(JSON.stringify(res.body)).not.toMatch(/Tmp-|pk_/); // secrets only go by email
 
-    const tenant = await Tenant.findOne({ slug: "jane-designs" }).lean();
-    expect(tenant?.status).toBe("provisioning");
-    expect(String(tenant?.approvedLeadId)).toBe(id);
+    const lead = await Lead.findById(id).lean();
+    expect(lead?.stage).toBe("completed");
+    const tenant = await Tenant.findOne({ approvedLeadId: id }).lean();
+    expect(tenant).toMatchObject({ name: "Jane Designs", slug: "jane-designs", status: "provisioning" });
 
-    // The new Client Admin can sign in and work in their (provisioning) workspace.
-    const client = await loginAs(email, temporaryPassword);
-    const me = await client.get(`${API}/auth/me`);
-    expect(me.body.data.tenant.slug).toBe("jane-designs");
+    // The client signs in with the emailed temporary password and lands in their workspace.
+    const client = await loginAs(booking.email, temporaryPasswordFromEmail());
+    expect((await client.get(`${API}/auth/me`)).body.data.tenant.slug).toBe("jane-designs");
     expect((await client.get(`${API}/client/portfolio/profile`)).body.data.fullName).toBe(booking.name);
 
-    const again = await ops
-      .post(`${API}/admin/leads/${id}/provision`)
-      .send({ tenantName: "Again", tenantSlug: "x-two" });
-    expect(again.status).toBe(409);
+    // One-time: a second accept (or view) is refused and nothing is duplicated.
+    expect((await accept(token)).body.code).toBe("INVITATION_INVALID");
+    expect((await invitation(token)).status).toBe(404);
     expect(await Tenant.countDocuments()).toBe(1);
   });
 
-  it("refuses unapproved leads and rolls back on conflicts", async () => {
-    const id = await createLead();
-    const early = await ops
-      .post(`${API}/admin/leads/${id}/provision`)
-      .send({ tenantName: "Jane", tenantSlug: "j-early" });
-    expect(early.status).toBe(409);
+  it("admins cannot complete or provision a lead themselves", async () => {
+    const id = await approvedLead();
+    expect((await move(id, { stage: "completed" })).status).toBe(409);
+    expect((await ops.post(`${API}/admin/leads/${id}/provision`).send({})).status).toBe(404);
+    expect((await Lead.findById(id).lean())?.stage).toBe("approved");
+  });
 
-    const approved = await approvedLead();
+  it("rejects unknown, expired, superseded and no-longer-approved invitations", async () => {
+    expect((await invitation("a".repeat(64))).body.code).toBe("INVITATION_INVALID");
+    expect((await invitation("not-a-token")).status).toBe(400);
+
+    const id = await approvedLead();
+    const first = inviteToken();
+    await Lead.updateOne({ _id: id }, { $set: { "invitation.expiresAt": new Date(Date.now() - 1000) } });
+    const expired = await accept(first);
+    expect(expired.status).toBe(410);
+    expect(expired.body.code).toBe("INVITATION_EXPIRED");
+
+    // Resending issues a new link; the old one stops working.
+    expect((await ops.post(`${API}/admin/leads/${id}/invitation`)).status).toBe(200);
+    const second = inviteToken();
+    expect(second).not.toBe(first);
+    expect((await invitation(first)).body.code).toBe("INVITATION_INVALID");
+    expect((await invitation(second)).status).toBe(200);
+
+    // A lead put on hold cannot be accepted until it is approved again.
+    await move(id, { stage: "on_hold", reason: "Budget review" });
+    expect((await accept(second)).body.code).toBe("INVITATION_INVALID");
+    expect(await Tenant.countDocuments()).toBe(0);
+  });
+
+  it("resend works only for approved leads", async () => {
+    const id = await createLead();
+    expect((await ops.post(`${API}/admin/leads/${id}/invitation`)).status).toBe(409);
+  });
+
+  it("picks a free workspace slug and rolls back if the email already has an account", async () => {
+    await Tenant.create({ name: "Taken", slug: "jane-designs", status: "active" });
+    await approvedLead();
+    const res = await accept(inviteToken());
+    expect(res.status).toBe(201);
+    expect(await Tenant.exists({ slug: "jane-designs-2" })).not.toBeNull();
+
+    await clearDb();
+    ops = await makeSuperAdmin();
+    const id = await approvedLead();
+    const token = inviteToken();
     await User.create({
       fullName: "Taken",
-      email: "taken@x.test",
+      email: booking.email,
       password: "Str0ngPassw0rd!",
       role: "super_admin",
     });
-    const clash = await ops
-      .post(`${API}/admin/leads/${approved}/provision`)
-      .send({ tenantName: "Jane", tenantSlug: "j-clash", adminEmail: "taken@x.test" });
+    const clash = await accept(token);
     expect(clash.status).toBe(409);
-    expect(await Tenant.countDocuments({ slug: "j-clash" })).toBe(0);
+    expect(await Tenant.countDocuments()).toBe(0);
+    // The claim is released, so it can be retried once the account issue is fixed.
+    expect((await Lead.findById(id).lean())?.invitation?.acceptedAt).toBeUndefined();
   });
 });
 

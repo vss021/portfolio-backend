@@ -42,6 +42,9 @@ export const bookingLimiter = limiter(
   "You have sent several booking requests in the last hour. Please try again later, or reply to our email if you already heard from us.",
 );
 
+/** Invitation links (view + accept): tokens are unguessable, this just stops hammering. */
+export const invitationLimiter = limiter(15, 30, "Too many attempts. Please try again in a few minutes.");
+
 /** Contact form: per tenant AND per IP. */
 export const contactLimiter = limiter(60, 5, "You have sent too many messages. Please try again later.", {
   keyGenerator: (req) => `${req.tenantContext?.tenantId ?? "none"}:${ipKey(req)}`,

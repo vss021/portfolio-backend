@@ -39,8 +39,8 @@ export const TERMINAL_STAGES: readonly LeadStage[] = [S.COMPLETED, S.REJECTED, S
 const EXITS = [S.ON_HOLD, S.NO_RESPONSE, S.REJECTED, S.CANCELLED] as const;
 
 /**
- * Allowed manual transitions. `completed` is reachable only through
- * provisioning, never by a stage change. Paused stages may also resume to
+ * Allowed manual transitions. `completed` is reachable only when the client
+ * accepts their invitation (which provisions the workspace), never by a stage change. Paused stages may also resume to
  * the stage they were paused from (checked in the service).
  */
 export const LEAD_TRANSITIONS: Readonly<Record<LeadStage, readonly LeadStage[]>> = {

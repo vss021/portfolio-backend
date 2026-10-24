@@ -239,7 +239,7 @@ The migration is idempotent (re-runs only touch unmigrated documents), non-destr
 
 `npm run db:seed` (refuses in production) creates a `demo` tenant with published and draft content, a Client Admin, a Super Admin and a key, for local development. `--reset` recreates it.
 
-## 9. Onboarding: booking → lead lifecycle → provisioning
+## 9. Onboarding: booking → lead lifecycle → client invitation → provisioning
 
 ```mermaid
 stateDiagram-v2
@@ -247,7 +247,7 @@ stateDiagram-v2
   new_request --> contacted: contact note required
   contacted --> demo: demo.scheduledAt required
   demo --> approved: demo.status = completed
-  approved --> completed: provisioning only
+  approved --> completed: client accepts the invitation (only way)
   new_request --> on_hold
   contacted --> on_hold
   demo --> on_hold
@@ -274,14 +274,18 @@ stateDiagram-v2
   1. validated server-side against `lead.policy.ts`;
   2. appended to the lead's `activities` with the actor;
   3. published as `lead.stage_changed`, which the audit subscriber records.
-- **Provisioning** (approved leads only):
-  1. Create the tenant with `status: "provisioning"`. `approvedLeadId` is unique, so a retry or double click cannot create a second workspace.
+- **Invitation**: entering `approved` creates a one-time token (32 random bytes; only its SHA-256 is stored in `lead.invitation`, valid 14 days) and emails an _Accept invitation_ link to `DASHBOARD_URL/invite/<token>`.
+  - An admin can resend it (`POST /admin/leads/:id/invitation`); a new token replaces the old one.
+  - Pausing or cancelling the lead makes the link unusable.
+  - **Admins cannot complete a lead**: there is no provisioning route and `completed` is not a stage transition.
+- **Provisioning** happens when the client accepts (`POST /public/invitations/:token/accept`). The acceptance is claimed atomically first (`invitation.acceptedAt`), so a double click cannot run it twice; the claim is released if provisioning fails.
+  1. Create the tenant, named after the portfolio, with a free slug (`jane-designs`, then `jane-designs-2`, …) and `status: "provisioning"`. `approvedLeadId` is unique, so a retry cannot create a second workspace.
   2. Create the Client Admin with a random temporary password.
   3. Create the initial portfolio profile.
   4. Issue a publishable key.
   5. Set the lead to `completed` and record `tenantId`.
 
-  If any step fails, everything created so far is removed. This compensation replaces a transaction, because a standalone local MongoDB doesn't support multi-document transactions. The temporary password and key are returned once.
+  If any step fails, everything created so far is removed. This compensation replaces a transaction, because a standalone local MongoDB doesn't support multi-document transactions. The temporary password goes only into the sign-in email. The publishable key is never shown; a Super Admin rotates it on the Tenants page to get a token.
 
 - **Emails to the prospect** (`modules/leads/lead.notifications.ts` → `src/mail`):
 
@@ -289,10 +293,10 @@ stateDiagram-v2
   | -------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------- |
   | Lead enters `demo`                                                   | `demo-scheduled`           | Date and time in the prospect's zone, meeting link, Join button                           |
   | Demo time or link changed while in `demo` (`PATCH /admin/leads/:id`) | `demo-scheduled` (updated) | Same, headed "Your demo has been updated"                                                 |
-  | Lead enters `approved`                                               | `lead-approved`            | Confirmation plus what happens next                                                       |
-  | Provisioning succeeds                                                | `workspace-ready`          | Sign-in email, temporary password, button to `DASHBOARD_URL/login`, getting-started steps |
+  | Lead enters `approved` (or the invitation is resent)                 | `lead-approved`            | Confirmation, **Accept invitation** button, expiry date, next steps                       |
+  | Client accepts the invitation                                        | `workspace-ready`          | Sign-in email, temporary password, button to `DASHBOARD_URL/login`, getting-started steps |
   - Emails are sent after the change is saved. A mail failure never blocks or rolls back the stage change or provisioning.
-  - Each outcome is added to the lead's activity timeline: "Demo invitation emailed to …" or "… could not be emailed …". `POST …/provision` also returns `emailed: boolean`.
+  - Each outcome is added to the lead's activity timeline: "Demo invitation emailed to …" or "… could not be emailed …". Accepting also returns `emailed: boolean`, so the invitation page can tell the client whether to expect the email.
   - Resuming a paused lead does not send anything.
   - Logs never contain recipients, bodies or passwords.
 

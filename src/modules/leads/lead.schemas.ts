@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { email, listQuerySchema, objectId, requiredText, slug } from "@/shared/validation";
+import { email, listQuerySchema, objectId, requiredText } from "@/shared/validation";
 
 import { DEMO_STATUS, LEAD_STAGE_VALUES } from "./lead.policy";
 
@@ -94,11 +94,9 @@ export const updateNoteSchema = z
   .strict()
   .refine((v) => v.body !== undefined || v.pinned !== undefined, { message: "Nothing to update." });
 
-export const provisionSchema = z.object({
-  tenantName: requiredText("Workspace name", 120, 2),
-  tenantSlug: slug,
-  adminName: requiredText("Admin name", 100, 2).optional(),
-  adminEmail: email.optional(),
+/** The emailed invitation token: 32 random bytes, hex. */
+export const invitationParamsSchema = z.object({
+  token: z.string().regex(/^[a-f0-9]{64}$/i, "This invitation link is not valid."),
 });
 
 export type BookingInput = z.infer<typeof bookingSchema>;
@@ -108,4 +106,3 @@ export type UpdateLeadInput = z.infer<typeof updateLeadSchema>;
 export type AddActivityInput = z.infer<typeof addActivitySchema>;
 export type AddNoteInput = z.infer<typeof addNoteSchema>;
 export type UpdateNoteInput = z.infer<typeof updateNoteSchema>;
-export type ProvisionInput = z.infer<typeof provisionSchema>;

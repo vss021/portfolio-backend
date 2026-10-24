@@ -30,7 +30,15 @@ const samples: [MailTemplate<never>, unknown][] = [
       meetingUrl: "https://meet.google.com/abc-defg-hij",
     },
   ],
-  [leadApproved, { name: "Jane Prospect", portfolioName: "Jane Designs" }],
+  [
+    leadApproved,
+    {
+      name: "Jane Prospect",
+      portfolioName: "Jane Designs",
+      acceptUrl: "http://localhost:5173/invite/3f9c0d2e7b",
+      expiresAt: new Date(Date.now() + 14 * 24 * 3600 * 1000),
+    },
+  ],
   [
     workspaceReady,
     {
