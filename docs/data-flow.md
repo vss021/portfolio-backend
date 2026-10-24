@@ -238,3 +238,49 @@ Update and delete operations on `AuditEvent` throw. Passwords, tokens, full keys
 The migration is idempotent (re-runs only touch unmigrated documents), non-destructive (legacy fields are kept, so the old build still works), and supports `--dry-run`.
 
 `npm run db:seed` (refuses in production) creates a `demo` tenant with published and draft content, a Client Admin, a Super Admin and a key, for local development. `--reset` recreates it.
+
+## 9. Onboarding: booking → lead lifecycle → provisioning
+
+```mermaid
+stateDiagram-v2
+  [*] --> new_request: POST /public/demo-requests
+  new_request --> contacted: contact note required
+  contacted --> demo: demo.scheduledAt required
+  demo --> approved: demo.status = completed
+  approved --> completed: provisioning only
+  new_request --> on_hold
+  contacted --> on_hold
+  demo --> on_hold
+  approved --> on_hold
+  new_request --> no_response
+  contacted --> no_response
+  demo --> no_response
+  on_hold --> contacted: resume to stageBeforePause
+  no_response --> contacted: resume
+  new_request --> rejected
+  contacted --> rejected
+  demo --> rejected
+  on_hold --> rejected
+  no_response --> rejected
+  approved --> cancelled
+  completed --> [*]
+  rejected --> [*]
+  cancelled --> [*]
+```
+
+- **Exits:** every open stage can also go to `cancelled`. Entering `on_hold`, `no_response`, `rejected` or `cancelled` requires a reason. A paused lead resumes only to `stageBeforePause`, and resuming skips that stage's entry checks because the data was already recorded.
+- **Booking** creates only a lead (platform-scoped, no tenant). It stores the consent version, timezone and request id. A submission from an email seen in the last 30 days is flagged `possible_duplicate`.
+- **Every transition** is:
+  1. validated server-side against `lead.policy.ts`;
+  2. appended to the lead's `activities` with the actor;
+  3. published as `lead.stage_changed`, which the audit subscriber records.
+- **Provisioning** (approved leads only):
+  1. Create the tenant with `status: "provisioning"`. `approvedLeadId` is unique, so a retry or double click cannot create a second workspace.
+  2. Create the Client Admin with a random temporary password.
+  3. Create the initial portfolio profile.
+  4. Issue a publishable key.
+  5. Set the lead to `completed` and record `tenantId`.
+
+  If any step fails, everything created so far is removed. This compensation replaces a transaction, because a standalone local MongoDB doesn't support multi-document transactions. The temporary password and key are returned once.
+
+- **Go-live**: the client edits content while the tenant is `provisioning`, with the public site hidden. The Super Admin then activates it via `PATCH /admin/tenants/:id/status`.

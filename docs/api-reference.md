@@ -101,6 +101,31 @@ Tenant = the signed-in Client Admin's tenant. Super Admins get `403`.
 
 Project slugs are generated from the title (unique per tenant) unless given; renaming does not change the slug.
 
+## Booking (public, no key)
+
+| Method | Path                    | Notes                                                                                                                                                                                                                                                                                               |
+| ------ | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/public/demo-requests` | `{ name, email, phone?, portfolioName, profession?, message?, preferredDemoAt?, timezone?, consent: true }`. Any origin, no cookies, 5/hour per IP, honeypot field `website`. Creates a `new_request` lead only (never a tenant or user). Repeat requests within 30 days are flagged, not rejected. |
+
+## Platform admin (Super Admin session)
+
+Every route checks a platform permission. Client Admins get `403`.
+
+| Method | Path                             | Permission                | Notes                                                                                                                                          |
+| ------ | -------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/admin/dashboard`               | `platform:dashboard:read` | Lead counts per stage, upcoming demos, recent requests, tenants per status                                                                     |
+| GET    | `/admin/leads`                   | `leads:read`              | Table view: `?stage&q&page&limit&sort` (sort: `createdAt`, `updatedAt`, `name`, `demo.scheduledAt`)                                            |
+| GET    | `/admin/leads/board`             | `leads:read`              | Kanban view: every stage with its `total` and up to 50 newest cards (`?q`)                                                                     |
+| GET    | `/admin/leads/:id`               | `leads:read`              | Full lead incl. activity timeline (newest first)                                                                                               |
+| PATCH  | `/admin/leads/:id/stage`         | `leads:manage`            | `{ stage, reason?, note?, demo? }`. Validated transition, see data-flow §9                                                                     |
+| PATCH  | `/admin/leads/:id`               | `leads:manage`            | `{ internalNotes?, assigneeUserId?, demo? }`                                                                                                   |
+| POST   | `/admin/leads/:id/activities`    | `leads:manage`            | `{ type: "note" \| "call" \| "email" \| "meeting", note }`                                                                                     |
+| POST   | `/admin/leads/:id/provision`     | `onboarding:manage`       | `{ tenantName, tenantSlug, adminName?, adminEmail? }` → tenant + Client Admin + profile + key. Returns the temporary password and key **once** |
+| GET    | `/admin/tenants`                 | `tenants:read:any`        | `?status&q&page&limit&sort`                                                                                                                    |
+| GET    | `/admin/tenants/:id`             | `tenants:read:any`        | Metadata + key metadata (never content)                                                                                                        |
+| PATCH  | `/admin/tenants/:id/status`      | `tenants:manage:any`      | `{ status, reason?, publicAccessEnabled? }`. Policy transitions only; a reason is required to suspend/offboard; archiving revokes keys         |
+| POST   | `/admin/tenants/:id/keys/rotate` | `tenant:key:rotate`       | `{ reason }` → new token, shown once; old keys stay valid for 24 h                                                                             |
+
 ## Legacy routes (deprecated)
 
 Kept only for the pre-v1 frontend. They respond with `Deprecation: true` and the old keys (`projects`, `user`, …). Same validation, permissions and tenant isolation as v1.

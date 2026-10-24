@@ -20,7 +20,7 @@ flowchart TB
   app["app.ts<br/>Express composition"]
   http["http/<br/>v1.router (route families) · legacy/ adapter"]
   subgraph modules["modules/ (features)"]
-    auth & users & tenants & portfolio & audit
+    auth & users & tenants & portfolio & audit & leads & platform
   end
   subgraph shared["shared/ (foundation, no business rules)"]
     shttp["http"] & rbac & tenancy & database & validation & events & infra
@@ -52,6 +52,8 @@ src/
 │   ├── users/              Identity persistence (email, password hash, role, tenant membership)
 │   ├── tenants/            Tenants, lifecycle policy, publishable keys, tenant-context middleware
 │   ├── audit/              Append-only audit log; subscribes to every domain event
+│   ├── leads/              Booking requests and the onboarding lifecycle → provisioning
+│   ├── platform/           Super Admin console composition (/admin dashboard + module admin routers)
 │   └── portfolio/          Tenant content
 │       ├── content/        Shared CRUD factory (service, controller, routes) for all content types
 │       ├── profile/        One portfolio profile per tenant
