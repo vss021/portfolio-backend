@@ -83,6 +83,14 @@ describe("public booking form", () => {
     );
   });
 
+  it("rejects a preferred demo time in the past", async () => {
+    const res = await submit({ ...booking, preferredDemoAt: "2020-01-01T10:00:00.000Z" });
+    expect(res.status).toBe(400);
+    expect(res.body.errors[0].field).toBe("body.preferredDemoAt");
+    const ok = await submit({ ...booking, preferredDemoAt: new Date(Date.now() + 86_400_000).toISOString() });
+    expect(ok.status).toBe(201);
+  });
+
   it("flags likely duplicates instead of dropping them", async () => {
     await submit();
     await submit();

@@ -5,10 +5,14 @@ import { env } from "@/config/env";
 
 // In-memory store: limits are per process. Use a shared store (Redis/Mongo)
 // before running more than one instance.
+// Production limits are strict; local development gets 20x headroom so
+// manual testing (re-submitting forms, logging in repeatedly) is not blocked.
+const LIMIT_SCALE = env.isProduction ? 1 : 20;
+
 const limiter = (windowMinutes: number, limit: number, message: string, extra: Partial<Options> = {}) =>
   rateLimit({
     windowMs: windowMinutes * 60 * 1000,
-    limit,
+    limit: limit * LIMIT_SCALE,
     standardHeaders: "draft-8",
     legacyHeaders: false,
     skip: () => env.isTest,
@@ -30,6 +34,13 @@ export const authLimiter = limiter(15, 10, "Too many attempts. Please try again 
 export const publicKeyLimiter = limiter(1, 600, "Rate limit exceeded for this portfolio key.", {
   keyGenerator: (req) => `key:${req.tenantContext?.keyId ?? req.tenantContext?.tenantId ?? ipKey(req)}`,
 });
+
+/** Public booking form: per IP. Leads are reviewed by hand, so a handful per hour is plenty. */
+export const bookingLimiter = limiter(
+  60,
+  5,
+  "You have sent several booking requests in the last hour. Please try again later, or reply to our email if you already heard from us.",
+);
 
 /** Contact form: per tenant AND per IP. */
 export const contactLimiter = limiter(60, 5, "You have sent too many messages. Please try again later.", {

@@ -1,22 +1,12 @@
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
 
-import { env } from "@/config/env";
+import { bookingLimiter } from "@/shared/http/middleware/rate-limit";
 import { validate } from "@/shared/http/middleware/validate";
 import { authorize, PERMISSIONS } from "@/shared/rbac";
 import { idParamSchema } from "@/shared/validation";
 
 import { leadController } from "./lead.controller";
 import * as schemas from "./lead.schemas";
-
-const bookingLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000,
-  limit: 5,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  skip: () => env.isTest,
-  message: { success: false, code: "RATE_LIMITED", message: "Too many requests. Please try again later." },
-});
 
 /** Mounted at /public/demo-requests (no tenant: leads exist before tenants). */
 export const publicBookingRouter = Router().post(

@@ -8,7 +8,15 @@ import { DEMO_STATUS, LEAD_STAGE_VALUES } from "./lead.policy";
 export const CURRENT_CONSENT_VERSION = "2026-10";
 
 const optionalText = (max: number) => z.string().trim().max(max).optional();
-const futureOrPresentDate = z.coerce.date({ error: "Invalid date." });
+const MAX_DEMO_LEAD_DAYS = 365;
+
+const dateInput = z.coerce.date({ error: "Invalid date." });
+
+/** A demo time must be in the future (5 min grace for clock skew) and within a year. */
+const futureDate = dateInput.refine(
+  (d) => d.getTime() > Date.now() - 5 * 60_000 && d.getTime() < Date.now() + MAX_DEMO_LEAD_DAYS * 86_400_000,
+  "Choose a date and time in the future (within a year).",
+);
 
 /** Public booking form (`/booking`). */
 export const bookingSchema = z.object({
@@ -26,7 +34,7 @@ export const bookingSchema = z.object({
   portfolioName: requiredText("Portfolio / brand name", 120, 2),
   profession: optionalText(120),
   message: optionalText(3000),
-  preferredDemoAt: futureOrPresentDate.optional(),
+  preferredDemoAt: futureDate.optional(),
   timezone: optionalText(60),
   consent: z.literal(true, { error: "You must accept the privacy notice." }),
   // Honeypot: hidden on the form, filled only by bots.
@@ -46,7 +54,8 @@ export const listLeadsSchema = listQuerySchema(
 
 const demoSchema = z
   .object({
-    scheduledAt: futureOrPresentDate.optional(),
+    // Admins may record past demos (e.g. logging one after the fact).
+    scheduledAt: dateInput.optional(),
     timezone: optionalText(60),
     meetingUrl: z.union([z.literal(""), z.url({ protocol: /^https?$/ })]).optional(),
     status: z.enum(DEMO_STATUS).optional(),
