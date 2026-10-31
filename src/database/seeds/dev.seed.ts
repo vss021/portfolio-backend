@@ -146,13 +146,19 @@ runScript(async (args) => {
   await Timeline.create([
     {
       ...published,
-      title: "Senior Developer, Acme",
+      kind: "experience",
+      title: "Senior Developer",
+      organization: "Acme",
+      organizationUrl: "https://acme.example",
       description: "Led the platform team.",
       timeline: { from: "2023", to: "Present" },
     },
     {
       ...published,
+      kind: "education",
       title: "B.Tech Computer Science",
+      organization: "State Institute of Technology",
+      organizationUrl: "https://university.example",
       description: "Graduated with honours.",
       timeline: { from: "2017", to: "2021" },
     },

@@ -4,7 +4,7 @@ import { type ITimeline, Timeline } from "./timeline.model";
 export const timelineService = createContentService<ITimeline>(Timeline, {
   label: "Timeline",
   searchFields: ["title"],
-  publicSelect: "title description timeline sortOrder createdAt",
+  publicSelect: "kind title organization organizationUrl description timeline sortOrder createdAt",
 
   // The API accepts flat `from`/`to`; storage nests them under `timeline`.
   prepareCreate: (_ctx, { from, to, ...rest }) => ({

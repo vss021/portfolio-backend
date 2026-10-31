@@ -111,8 +111,10 @@ Tenant = the signed-in Client Admin's tenant. Super Admins get `403`.
 | ----------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | `projects`              | `title, slug?, description, gitRepoLink, projectLink?, technologies, stack, deployed: "Yes"\|"No"` | `projectBanner` image ≤5 MB (required on create)   |
 | `skills`                | `title, proficiency (0–100)`                                                                       | `svg` svg/png/jpeg/webp ≤1 MB (required on create) |
-| `timelines`             | `title, description, from, to?`                                                                    | –                                                  |
+| `timelines`             | `kind?, title, organization?, organizationUrl?, description, from, to?`                            | –                                                  |
 | `software-applications` | `name`                                                                                             | `svg` ≤1 MB (required on create)                   |
+
+Timeline `kind` is `experience` (default; also for older entries) or `education`. `organization` is the company or institution, and `organizationUrl` (http(s), `""` clears it) its website.
 
 Project slugs are generated from the title (unique per tenant) unless given; renaming does not change the slug.
 
