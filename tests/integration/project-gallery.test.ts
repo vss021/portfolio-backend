@@ -15,6 +15,10 @@ import {
   type TenantFixture,
 } from "../support/factories";
 
+// The mocked `remove` does not use `this`, so referencing it unbound is safe.
+// eslint-disable-next-line @typescript-eslint/unbound-method
+const removeMedia = vi.mocked(mediaStorage.remove);
+
 let A: TenantFixture;
 let B: TenantFixture;
 
@@ -24,7 +28,7 @@ beforeEach(async () => {
   await clearDb();
   A = await makeTenant("Alpha");
   B = await makeTenant("Bravo");
-  vi.mocked(mediaStorage.remove).mockClear();
+  removeMedia.mockClear();
 });
 
 type Agent = Awaited<ReturnType<typeof loginAs>>;
@@ -64,7 +68,7 @@ describe("project gallery", () => {
     const res = await agent.delete(`${API}/client/projects/${A.ids.project}/images/${image!._id}`);
     expect(res.status).toBe(200);
     expect(res.body.data.gallery).toHaveLength(1);
-    expect(vi.mocked(mediaStorage.remove)).toHaveBeenCalledWith(
+    expect(removeMedia).toHaveBeenCalledWith(
       expect.stringContaining(`tenants/${A.tenantId}/projects/`),
       A.tenantId,
     );
@@ -95,9 +99,9 @@ describe("project gallery", () => {
     const agent = await loginAs(A.email);
     const added = await addImages(agent, A.ids.project, 2);
     expect(added.body.data.gallery).toHaveLength(2);
-    vi.mocked(mediaStorage.remove).mockClear();
+    removeMedia.mockClear();
     expect((await agent.delete(`${API}/client/projects/${A.ids.project}`)).status).toBe(200);
     // banner + 2 gallery images
-    expect(vi.mocked(mediaStorage.remove)).toHaveBeenCalledTimes(3);
+    expect(removeMedia).toHaveBeenCalledTimes(3);
   });
 });
