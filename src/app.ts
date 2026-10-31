@@ -15,6 +15,8 @@ import { corsPolicy, sanitizeInput } from "@/shared/http/middleware/security";
 import { cleanupTempFiles } from "@/shared/http/middleware/upload";
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+/** Enough for a full project gallery batch (see MAX_GALLERY_IMAGES). */
+const MAX_FILES_PER_REQUEST = 12;
 
 /**
  * Builds the Express application. Pure composition, no I/O: the server
@@ -53,7 +55,7 @@ export const createApp = (): Application => {
     fileUpload({
       useTempFiles: true,
       tempFileDir: os.tmpdir(),
-      limits: { fileSize: MAX_UPLOAD_BYTES, files: 2, fields: 30 },
+      limits: { fileSize: MAX_UPLOAD_BYTES, files: MAX_FILES_PER_REQUEST, fields: 30 },
       abortOnLimit: true,
       responseOnLimit: JSON.stringify({
         success: false,

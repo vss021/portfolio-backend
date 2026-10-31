@@ -28,6 +28,8 @@ export interface ContentServiceConfig {
   publicSelect: string;
   /** Optional single media field managed by the service. */
   media?: { field: string; kind: MediaKind };
+  /** Other stored assets (e.g. a gallery) deleted together with the document. */
+  extraMediaIds?: (doc: unknown) => (string | undefined)[];
   /** Map validated input to stored fields (slug generation, nested paths, …). */
   prepareCreate?: (ctx: TenantContext, input: ContentInput) => Promise<ContentInput> | ContentInput;
   prepareUpdate?: (
@@ -142,6 +144,9 @@ export const createContentService = <T extends ContentPublishing>(
       const deleted = await repo.deleteById(ctx, id);
       if (!deleted) throw ApiError.notFound(cfg.label);
       await mediaStorage.remove(mediaOf(deleted)?.public_id, ctx.tenantId);
+      for (const publicId of cfg.extraMediaIds?.(deleted) ?? []) {
+        await mediaStorage.remove(publicId, ctx.tenantId);
+      }
       await emit("content.deleted", ctx, actor, id);
     },
   };

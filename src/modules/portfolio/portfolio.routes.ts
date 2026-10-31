@@ -1,19 +1,22 @@
 import { type RequestHandler, Router } from "express";
+import { z } from "zod";
 
 import { requireTenantAccess } from "@/modules/tenants";
 import { contactLimiter } from "@/shared/http/middleware/rate-limit";
 import { publicCache } from "@/shared/http/middleware/security";
-import { validateFiles } from "@/shared/http/middleware/upload";
+import { validateFileList, validateFiles } from "@/shared/http/middleware/upload";
 import { validate } from "@/shared/http/middleware/validate";
 import { authorize, type Permission, PERMISSIONS } from "@/shared/rbac";
-import { idParamSchema } from "@/shared/validation";
+import { idParamSchema, objectId } from "@/shared/validation";
 
 import { clientContentRouter, type ContentResource, publicContentRouter } from "./content/content.resource";
 import { messageController } from "./messages/message.controller";
 import { listMessagesSchema, markReadSchema, sendMessageSchema } from "./messages/message.schemas";
 import { profileController } from "./profile/profile.controller";
 import { PROFILE_FILE_RULES, updateProfileSchema } from "./profile/profile.schemas";
+import { MAX_GALLERY_IMAGES } from "./projects/project.model";
 import { projectResource } from "./projects/project.resource";
+import { projectGalleryController } from "./projects/project-gallery.controller";
 import { skillResource } from "./skills/skill.resource";
 import { softwareApplicationResource } from "./software-applications/software-application.resource";
 import { timelineResource } from "./timelines/timeline.resource";
@@ -84,6 +87,22 @@ export const clientPortfolioRouter = (): Router => {
       ...tenantGuards.write(P.MESSAGES_DELETE),
       validate({ params: idParamSchema }),
       messageController.remove,
+    );
+
+  // Project gallery: add one or many images (multipart field "images"), remove one.
+  router
+    .post(
+      "/projects/:id/images",
+      ...tenantGuards.write(),
+      validate({ params: idParamSchema }),
+      validateFileList("images", { kind: "image", maxSizeMB: 5, max: MAX_GALLERY_IMAGES }),
+      projectGalleryController.add,
+    )
+    .delete(
+      "/projects/:id/images/:imageId",
+      ...tenantGuards.write(),
+      validate({ params: z.object({ id: objectId, imageId: objectId }) }),
+      projectGalleryController.remove,
     );
 
   const guards = { read: tenantGuards.read(), write: tenantGuards.write() };

@@ -118,6 +118,15 @@ Timeline `kind` is `experience` (default; also for older entries) or `education`
 
 Project slugs are generated from the title (unique per tenant) unless given; renaming does not change the slug.
 
+**Project gallery** (besides the banner, up to 12 images per project):
+
+| Method | Path                                   | Notes                                                                                                                                                                                                    |
+| ------ | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/client/projects/:id/images`          | multipart, field `images` repeated for each file (1–12 per request), each PNG/JPEG/WEBP/GIF/AVIF ≤ 5 MB → full project with `gallery: [{ _id, url }]`. All-or-nothing: if any upload fails, none is kept |
+| DELETE | `/client/projects/:id/images/:imageId` | removes one image and its stored file → full project                                                                                                                                                     |
+
+The public project includes `gallery[].url`. Deleting a project deletes its gallery files too.
+
 ## Booking (public, no key)
 
 | Method | Path                    | Notes                                                                                                                                                                                                                                                                                               |

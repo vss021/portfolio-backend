@@ -41,6 +41,45 @@ export const getFile = (req: Pick<Request, "files">, field: string): IncomingFil
   return entry && !Array.isArray(entry) ? entry : undefined;
 };
 
+/** Every file sent under one field (one or many), as IncomingFiles. */
+export const getFiles = (req: Pick<Request, "files">, field: string): IncomingFile[] => {
+  const entry = req.files?.[field];
+  if (!entry) return [];
+  return Array.isArray(entry) ? entry : [entry];
+};
+
+/** MIME type and size check for one file; returns the error to report, if any. */
+const checkFile = (label: string, file: IncomingFile, rule: FileRule): ApiError | undefined => {
+  const kind = FILE_KINDS[rule.kind];
+  if (!(kind.mimes as readonly string[]).includes(file.mimetype)) {
+    return ApiError.validation(`${label} must be a ${kind.label}.`);
+  }
+  const maxMB = rule.maxSizeMB ?? DEFAULT_MAX_MB;
+  if (file.size > maxMB * 1024 * 1024) {
+    return new ApiError("PAYLOAD_TOO_LARGE", `${label} must be smaller than ${maxMB} MB.`);
+  }
+  return undefined;
+};
+
+/**
+ * A field that takes several files at once (e.g. a project's gallery):
+ * at least one, at most `max`, each with the given type and size.
+ */
+export const validateFileList =
+  (field: string, rule: FileRule & { max: number }) =>
+  (req: Request, _res: Response, next: NextFunction): void => {
+    const files = getFiles(req, field);
+    if (!files.length) return next(ApiError.validation(`Choose at least one file for "${field}".`));
+    if (files.length > rule.max) {
+      return next(ApiError.validation(`Upload at most ${rule.max} files at a time.`));
+    }
+    for (const file of files) {
+      const error = checkFile(`"${file.name}"`, file, rule);
+      if (error) return next(error);
+    }
+    next();
+  };
+
 /**
  * Declarative per-field file validation: presence, MIME type and size.
  *   validateFiles({ projectBanner: { kind: "image", required: true, maxSizeMB: 5 } })
@@ -58,14 +97,8 @@ export const validateFiles =
         continue;
       }
 
-      const kind = FILE_KINDS[rule.kind];
-      if (!(kind.mimes as readonly string[]).includes(entry.mimetype)) {
-        return next(ApiError.validation(`"${field}" must be a ${kind.label}.`));
-      }
-      const maxMB = rule.maxSizeMB ?? DEFAULT_MAX_MB;
-      if (entry.size > maxMB * 1024 * 1024) {
-        return next(new ApiError("PAYLOAD_TOO_LARGE", `"${field}" must be smaller than ${maxMB} MB.`));
-      }
+      const error = checkFile(`"${field}"`, entry, rule);
+      if (error) return next(error);
     }
     next();
   };
