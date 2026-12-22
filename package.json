@@ -16,6 +16,7 @@
     "test:coverage": "vitest run --coverage",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
     "db:seed": "tsx src/database/seeds/dev.seed.ts",
+    "db:seed:prod": "tsx src/database/seeds/production.seed.ts",
     "db:migrate:tenancy": "tsx src/database/migrations/001-tenancy.ts",
     "cli:super-admin": "tsx src/cli/bootstrap-super-admin.ts",
     "cli:tenant-key": "tsx src/cli/tenant-key.ts",
