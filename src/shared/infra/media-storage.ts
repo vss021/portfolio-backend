@@ -24,7 +24,8 @@ export interface MediaFile {
   url: string;
 }
 
-export type MediaKind = "avatar" | "resume" | "projects" | "skills" | "software-applications";
+export type MediaKind =
+  "avatar" | "resume" | "projects" | "skills" | "software-applications" | "coding-platforms";
 
 const TENANT_PREFIX = "tenants/";
 

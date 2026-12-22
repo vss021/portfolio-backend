@@ -9,6 +9,7 @@ import { validate } from "@/shared/http/middleware/validate";
 import { authorize, type Permission, PERMISSIONS } from "@/shared/rbac";
 import { idParamSchema, objectId } from "@/shared/validation";
 
+import { codingPlatformResource } from "./coding-platforms/coding-platform.resource";
 import { clientContentRouter, type ContentResource, publicContentRouter } from "./content/content.resource";
 import { messageController } from "./messages/message.controller";
 import { listMessagesSchema, markReadSchema, sendMessageSchema } from "./messages/message.schemas";
@@ -27,6 +28,7 @@ export const CONTENT_RESOURCES: readonly ContentResource[] = [
   skillResource,
   timelineResource,
   softwareApplicationResource,
+  codingPlatformResource,
 ];
 
 const P = PERMISSIONS;

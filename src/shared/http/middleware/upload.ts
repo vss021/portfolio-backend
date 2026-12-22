@@ -33,7 +33,7 @@ export interface FileRule {
 
 export type FileRules = Record<string, FileRule>;
 
-const DEFAULT_MAX_MB = 3;
+const DEFAULT_MAX_MB = 10;
 
 /** Single file for a field, as a transport-agnostic IncomingFile. Arrays are rejected by validateFiles. */
 export const getFile = (req: Pick<Request, "files">, field: string): IncomingFile | undefined => {

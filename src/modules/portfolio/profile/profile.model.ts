@@ -9,6 +9,8 @@ export interface IPortfolioProfile {
   tenantId: Types.ObjectId;
   fullName: string;
   headline?: string;
+  /** Separate titles, typed one at a time under the name on the portfolio. */
+  titles?: string[];
   aboutMe?: string;
   /** Contact details are private (dashboard only) unless explicitly made public. */
   contactEmail?: string;
@@ -29,6 +31,7 @@ const profileSchema = new Schema<IPortfolioProfile>(
   {
     fullName: { type: String, required: true, trim: true, maxlength: 100 },
     headline: { type: String, trim: true, maxlength: 200 },
+    titles: { type: [{ type: String, trim: true, maxlength: 60 }], default: undefined },
     aboutMe: { type: String, trim: true, maxlength: 5000 },
     contactEmail: { type: String, trim: true, lowercase: true },
     phone: { type: String, trim: true },
