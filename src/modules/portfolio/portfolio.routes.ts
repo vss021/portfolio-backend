@@ -15,9 +15,9 @@ import { messageController } from "./messages/message.controller";
 import { listMessagesSchema, markReadSchema, sendMessageSchema } from "./messages/message.schemas";
 import { profileController } from "./profile/profile.controller";
 import { PROFILE_FILE_RULES, updateProfileSchema } from "./profile/profile.schemas";
-import { MAX_GALLERY_IMAGES } from "./projects/project.model";
+import { MAX_BANNER_IMAGES, MAX_GALLERY_IMAGES } from "./projects/project.model";
 import { projectResource } from "./projects/project.resource";
-import { projectGalleryController } from "./projects/project-gallery.controller";
+import { projectBannersController, projectGalleryController } from "./projects/project-gallery.controller";
 import { skillResource } from "./skills/skill.resource";
 import { softwareApplicationResource } from "./software-applications/software-application.resource";
 import { timelineResource } from "./timelines/timeline.resource";
@@ -106,6 +106,30 @@ export const clientPortfolioRouter = (): Router => {
       ...tenantGuards.write(),
       validate({ params: z.object({ id: objectId, imageId: objectId }) }),
       projectGalleryController.remove,
+    );
+
+  // Extra banner images after the cover: add one or many (multipart field "banners"),
+  // remove one, or make one the cover (swaps it with the current `projectBanner`).
+  const bannerParams = validate({ params: z.object({ id: objectId, imageId: objectId }) });
+  router
+    .post(
+      "/projects/:id/banners",
+      ...tenantGuards.write(),
+      validate({ params: idParamSchema }),
+      validateFileList("banners", { kind: "image", maxSizeMB: 5, max: MAX_BANNER_IMAGES }),
+      projectBannersController.add,
+    )
+    .delete(
+      "/projects/:id/banners/:imageId",
+      ...tenantGuards.write(),
+      bannerParams,
+      projectBannersController.remove,
+    )
+    .post(
+      "/projects/:id/banners/:imageId/cover",
+      ...tenantGuards.write(),
+      bannerParams,
+      projectBannersController.setCover,
     );
 
   const guards = { read: tenantGuards.read(), write: tenantGuards.write() };

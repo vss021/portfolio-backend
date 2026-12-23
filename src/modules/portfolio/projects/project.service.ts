@@ -22,9 +22,12 @@ export const projectService = createContentService<IProject>(Project, {
   label: "Project",
   searchFields: ["title", "technologies", "stack"],
   publicSelect:
-    "title slug description gitRepoLink projectLink technologies stack deployed projectBanner.url gallery.url sortOrder publishedAt createdAt",
+    "title slug description gitRepoLink projectLink technologies stack deployed projectBanner.url banners.url gallery.url sortOrder publishedAt createdAt",
   media: { field: "projectBanner", kind: "projects" },
-  extraMediaIds: (doc) => ((doc as Partial<IProject>).gallery ?? []).map((image) => image.public_id),
+  extraMediaIds: (doc) => {
+    const { banners = [], gallery = [] } = doc as Partial<IProject>;
+    return [...banners, ...gallery].map((image) => image.public_id);
+  },
 
   async prepareCreate(ctx, input) {
     if (typeof input.slug === "string") {

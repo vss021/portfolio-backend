@@ -105,3 +105,101 @@ describe("project gallery", () => {
     expect(removeMedia).toHaveBeenCalledTimes(3);
   });
 });
+
+/** POST n banner images in one request. */
+const addBanners = (agent: Agent, projectId: string, n: number) => {
+  let req = agent.post(`${API}/client/projects/${projectId}/banners`);
+  for (let i = 0; i < n; i++) req = req.attach("banners", PNG, { ...png, filename: `cover-${i}.png` });
+  return req;
+};
+
+interface Img {
+  _id: string;
+  url: string;
+}
+
+describe("project banner images", () => {
+  it("adds several banners at once; the public project shows the cover and the extra banners", async () => {
+    const agent = await loginAs(A.email);
+    const res = await addBanners(agent, A.ids.project, 3);
+    expect(res.status).toBe(201);
+    expect(res.body.message).toBe("3 banner images added.");
+    expect(res.body.data.banners).toHaveLength(3);
+    expect(res.body.data.gallery).toHaveLength(0); // separate from the gallery
+
+    const pub = await request(app)
+      .get(`${API}/public/portfolio/projects/${A.slugs.project}`)
+      .set("X-Portfolio-Key", A.key);
+    expect(pub.body.data.projectBanner.url).toMatch(/^https:\/\//);
+    expect(pub.body.data.banners).toHaveLength(3);
+    expect(pub.body.data.banners[0].public_id).toBeUndefined(); // allowlisted output
+  });
+
+  it("caps extra banners at 5", async () => {
+    const agent = await loginAs(A.email);
+    expect((await addBanners(agent, A.ids.project, 4)).status).toBe(201);
+    const tooMany = await addBanners(agent, A.ids.project, 2);
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.body.message).toMatch(/1 more banner image /);
+    expect((await addBanners(agent, A.ids.project, 6)).status).toBe(400); // over the per-request max
+  });
+
+  it("makes a banner the cover by swapping it with the current cover, without touching storage", async () => {
+    const agent = await loginAs(A.email);
+    const added = await addBanners(agent, A.ids.project, 2);
+    const oldCoverUrl = added.body.data.projectBanner.url as string;
+    const chosen = (added.body.data.banners as Img[])[1]!;
+    removeMedia.mockClear();
+
+    const res = await agent.post(`${API}/client/projects/${A.ids.project}/banners/${chosen._id}/cover`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.projectBanner.url).toBe(chosen.url);
+    const banners = res.body.data.banners as Img[];
+    expect(banners).toHaveLength(2);
+    expect(banners[1]).toMatchObject({ _id: chosen._id, url: oldCoverUrl });
+    expect(removeMedia).not.toHaveBeenCalled();
+
+    const unknown = await agent.post(
+      `${API}/client/projects/${A.ids.project}/banners/${A.ids.project}/cover`,
+    );
+    expect(unknown.status).toBe(404);
+  });
+
+  it("removes a banner and deletes its file; deleting the project deletes every banner file", async () => {
+    const agent = await loginAs(A.email);
+    const added = await addBanners(agent, A.ids.project, 2);
+    const [first] = added.body.data.banners as Img[];
+
+    const res = await agent.delete(`${API}/client/projects/${A.ids.project}/banners/${first!._id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.banners).toHaveLength(1);
+    expect(removeMedia).toHaveBeenCalledWith(
+      expect.stringContaining(`tenants/${A.tenantId}/projects/`),
+      A.tenantId,
+    );
+
+    removeMedia.mockClear();
+    expect((await agent.delete(`${API}/client/projects/${A.ids.project}`)).status).toBe(200);
+    expect(removeMedia).toHaveBeenCalledTimes(2); // cover + 1 extra banner
+  });
+
+  it("is tenant-scoped and audited", async () => {
+    const agentB = await loginAs(B.email);
+    expect((await addBanners(agentB, A.ids.project, 1)).status).toBe(404);
+
+    const agent = await loginAs(A.email);
+    const added = await addBanners(agent, A.ids.project, 1);
+    const [banner] = added.body.data.banners as Img[];
+    expect(
+      (await agentB.delete(`${API}/client/projects/${A.ids.project}/banners/${banner!._id}`)).status,
+    ).toBe(404);
+    expect(
+      (await agentB.post(`${API}/client/projects/${A.ids.project}/banners/${banner!._id}/cover`)).status,
+    ).toBe(404);
+
+    await agent.post(`${API}/client/projects/${A.ids.project}/banners/${banner!._id}/cover`);
+    const log = await agent.get(`${API}/client/audit-events?action=project.`);
+    const actions = (log.body.data as { action: string }[]).map((e) => e.action);
+    expect(actions).toEqual(expect.arrayContaining(["project.banners_added", "project.cover_changed"]));
+  });
+});

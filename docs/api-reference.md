@@ -144,6 +144,16 @@ Project slugs are generated from the title (unique per tenant) unless given; ren
 | POST   | `/client/projects/:id/images`          | multipart, field `images` repeated for each file (1–12 per request), each PNG/JPEG/WEBP/GIF/AVIF ≤ 5 MB → full project with `gallery: [{ _id, url }]`. All-or-nothing: if any upload fails, none is kept |
 | DELETE | `/client/projects/:id/images/:imageId` | removes one image and its stored file → full project                                                                                                                                                     |
 
+**Project banner images.** `projectBanner` is the cover. It is the first slide and the image used on cards and lists. A project can have up to **5 more** banner images, shown after the cover. Public project responses include `banners: [{ url }]`.
+
+| Method | Path                                          | Behaviour                                                                                                                                                                                                                                                |
+| ------ | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/client/projects/:id/banners`                | Multipart. Repeat the field `banners` once per file, 1–5 files per request. Each file must be PNG, JPEG, WEBP, GIF or AVIF, at most 5 MB. Returns the full project, including `banners: [{ _id, url }]`. All-or-nothing; adding beyond 5 in total → 400. |
+| DELETE | `/client/projects/:id/banners/:imageId`       | Removes one banner and its stored file. Returns the full project.                                                                                                                                                                                        |
+| POST   | `/client/projects/:id/banners/:imageId/cover` | Makes that banner the cover. It swaps places with the current cover; no file is uploaded or deleted. Returns the full project. Audited as `project.cover_changed`.                                                                                       |
+
+All three are tenant writes: read-only workspaces get 403, and another tenant's project or image gets 404. They are audited as `project.banners_added`, `project.banner_removed` and `project.cover_changed`. Deleting a project also deletes every banner file.
+
 The public project includes `gallery[].url`. Deleting a project deletes its gallery files too.
 
 ## Booking (public, no key)

@@ -12,6 +12,8 @@ import { tenantScopedPlugin } from "@/shared/tenancy";
 export const DEPLOYED_VALUES = ["Yes", "No"] as const;
 /** Screenshots shown on the project page, besides the banner. */
 export const MAX_GALLERY_IMAGES = 12;
+/** Extra banner (cover) images besides the main `projectBanner`; shown first, as a carousel. */
+export const MAX_BANNER_IMAGES = 5;
 
 export interface GalleryImage extends MediaFile {
   _id: Types.ObjectId;
@@ -27,7 +29,10 @@ export interface IProject extends ContentPublishing {
   technologies: string;
   stack: string;
   deployed: (typeof DEPLOYED_VALUES)[number];
+  /** The cover: first slide, and the image used on cards and lists. */
   projectBanner: MediaFile;
+  /** More banner images after the cover (max MAX_BANNER_IMAGES). */
+  banners: GalleryImage[];
   gallery: GalleryImage[];
 }
 
@@ -50,6 +55,7 @@ const projectSchema = new Schema<IProject>(
     stack: { type: String, required: true, trim: true, maxlength: 100 },
     deployed: { type: String, required: true },
     projectBanner: { type: mediaFileSchema, required: true },
+    banners: { type: [galleryImageSchema], default: [] },
     gallery: { type: [galleryImageSchema], default: [] },
   },
   { timestamps: true },
