@@ -45,7 +45,6 @@ const samples: [MailTemplate<never>, unknown][] = [
       name: "Jane Prospect",
       workspaceName: "Jane Designs",
       email: "jane@example.com",
-      temporaryPassword: "Tmp-Xy7pQ2rLm9a",
       loginUrl: "http://localhost:5173/login",
     },
   ],

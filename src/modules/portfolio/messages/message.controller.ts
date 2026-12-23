@@ -22,7 +22,12 @@ export const messageController = {
 
   markRead: asyncHandler(
     async (req: Request<{ id: string }, unknown, { isRead: boolean }>, res: Response) => {
-      const data = await messageService.setRead(req.tenantContext!, req.params.id, req.body.isRead);
+      const data = await messageService.setRead(
+        req.tenantContext!,
+        req.params.id,
+        req.body.isRead,
+        actorOf(req),
+      );
       respond(res, 200, { message: "Message updated.", data });
     },
   ),

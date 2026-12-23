@@ -5,6 +5,8 @@ import { env } from "@/config/env";
 import { ApiError } from "@/shared/http/api-error";
 import { logger } from "@/shared/infra/logger";
 
+import { redactUrl } from "./request-context";
+
 interface DriverError {
   code?: number;
   keyValue?: Record<string, unknown>;
@@ -40,7 +42,7 @@ export const errorHandler: ErrorRequestHandler = (err: unknown, req, res, _next)
   const apiError = normalize(err);
 
   if (!apiError.isOperational) {
-    logger.error(`${req.method} ${req.originalUrl} – ${apiError.message}`, {
+    logger.error(`${req.method} ${redactUrl(req.originalUrl)} – ${apiError.message}`, {
       requestId: req.id,
       stack: err instanceof Error ? err.stack : undefined,
     });
@@ -63,5 +65,5 @@ export const errorHandler: ErrorRequestHandler = (err: unknown, req, res, _next)
 };
 
 export const notFoundHandler: RequestHandler = (req, _res, next) => {
-  next(new ApiError("NOT_FOUND", `Route ${req.method} ${req.originalUrl} not found.`));
+  next(new ApiError("NOT_FOUND", `Route ${req.method} ${redactUrl(req.originalUrl)} not found.`));
 };

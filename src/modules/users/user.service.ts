@@ -1,7 +1,7 @@
 import crypto from "crypto";
 
 import { ApiError } from "@/shared/http";
-import { type Role } from "@/shared/rbac";
+import { type Role, TENANT_ROLES } from "@/shared/rbac";
 
 import { User } from "./user.model";
 import { type PanelPreferences, resolvePreferences } from "./user.preferences";
@@ -212,6 +212,10 @@ export const userService = {
 
   /** Ops: change a role (and tenant membership). Validators enforce the tenant/role invariant. */
   async setRole(email: string, role: Role, tenantId?: string): Promise<boolean> {
+    // `$unset` skips custom validators, so the "tenant role needs a tenant" half is checked here.
+    if (TENANT_ROLES.includes(role) && !tenantId) {
+      throw ApiError.validation(`Role "${role}" requires a tenant.`);
+    }
     const update = tenantId ? { $set: { role, tenantId } } : { $set: { role }, $unset: { tenantId: 1 } };
     const res = await User.updateOne({ email }, update, { runValidators: true }).exec();
     return res.matchedCount > 0;

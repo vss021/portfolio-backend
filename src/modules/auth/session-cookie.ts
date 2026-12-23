@@ -2,6 +2,8 @@ import { type CookieOptions, type Request, type Response } from "express";
 
 import { env } from "@/config/env";
 
+import { type SessionMeta } from "./session.service";
+
 export const AUTH_COOKIE = "token";
 
 // Must be identical for set and clear, or browsers keep the old cookie.
@@ -29,3 +31,9 @@ export const sessionCookie = {
     return header?.startsWith("Bearer ") ? header.slice(7).trim() : undefined;
   },
 };
+
+/** Device details recorded with a new session (display only; never used for auth decisions). */
+export const sessionMetaOf = (req: Pick<Request, "ip" | "headers">): SessionMeta => ({
+  ip: req.ip?.slice(0, 64),
+  userAgent: req.headers["user-agent"]?.slice(0, 300),
+});

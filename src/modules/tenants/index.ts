@@ -1,5 +1,10 @@
 /** Tenants module: workspaces, their lifecycle, publishable keys, and tenant-context middleware. */
-export { ROTATION_GRACE_MS, tenantKeyService, type VerifiedKey } from "./keys/tenant-key.service";
+export {
+  KEY_HISTORY_LIMIT,
+  ROTATION_GRACE_MS,
+  tenantKeyService,
+  type VerifiedKey,
+} from "./keys/tenant-key.service";
 export { type ITenant } from "./tenant.model";
 export {
   canTransitionTenant,

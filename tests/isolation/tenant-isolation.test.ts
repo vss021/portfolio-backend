@@ -7,6 +7,8 @@ import { type Model } from "mongoose";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { AuditEvent } from "@/modules/audit";
+import { CodingPlatform } from "@/modules/portfolio/coding-platforms/coding-platform.model";
 import { Message } from "@/modules/portfolio/messages/message.model";
 import { PortfolioProfile } from "@/modules/portfolio/profile/profile.model";
 import { Project } from "@/modules/portfolio/projects/project.model";
@@ -37,10 +39,24 @@ let agentA: Agent;
 
 beforeAll(startDb);
 afterAll(stopDb);
+/** The shared fixture has no coding platform; each tenant gets one here. */
+const addCodingPlatform = async (t: TenantFixture, name: string) => {
+  const doc = await CodingPlatform.create({
+    tenantId: t.tenantId,
+    name: `${name} Code`,
+    profileUrl: "https://leetcode.com/u/x",
+    status: "published",
+    icon: { public_id: `tenants/${t.tenantId}/coding-platforms/seed`, url: "https://cdn.test/i.png" },
+  });
+  (t.ids as Record<string, string>).codingPlatform = String(doc._id);
+};
+
 beforeEach(async () => {
   await clearDb();
   A = await makeTenant("Alpha");
   B = await makeTenant("Bravo");
+  await addCodingPlatform(A, "Alpha");
+  await addCodingPlatform(B, "Bravo");
   agentA = await loginAs(A.email);
 });
 
@@ -67,12 +83,24 @@ const RESOURCES = [
     model: SoftwareApplication,
     patch: { name: "Hijacked" },
   },
+  {
+    name: "coding-platforms",
+    idKey: "codingPlatform",
+    legacy: null, // no legacy alias
+    model: CodingPlatform,
+    patch: { name: "Hijacked" },
+  },
 ] as const;
 
+const LEGACY_RESOURCES = RESOURCES.filter(
+  (r): r is Extract<(typeof RESOURCES)[number], { legacy: string }> => r.legacy !== null,
+);
+
+const idOf = (t: TenantFixture, key: string): string => (t.ids as Record<string, string>)[key]!;
 const idsOf = (items: { _id: string }[]) => items.map((i) => String(i._id));
 
 describe.each(RESOURCES)("client API isolation: $name", ({ name, idKey, model, patch }) => {
-  const bId = () => B.ids[idKey];
+  const bId = () => idOf(B, idKey);
 
   it("lists only the caller's records, with tenant-scoped counts", async () => {
     const res = await agentA.get(`${API}/client/${name}`);
@@ -101,20 +129,61 @@ describe.each(RESOURCES)("client API isolation: $name", ({ name, idKey, model, p
     expect(res.status).toBe(404);
     expect(await model.countDocuments({ _id: bId(), tenantId: B.tenantId })).toBe(1);
   });
+
+  it("cannot reorder another tenant's record (all-or-nothing)", async () => {
+    const own = idOf(A, idKey);
+    const res = await agentA.put(`${API}/client/${name}/order`).send({ ids: [own, bId()] });
+    expect(res.status).toBe(404);
+    const docs = await (model as unknown as Model<{ sortOrder: number }>)
+      .find({ _id: { $in: [own, bId()] }, tenantId: { $in: [A.tenantId, B.tenantId] } })
+      .lean();
+    expect(docs.map((d) => d.sortOrder)).toEqual([0, 0]); // nothing changed in either tenant
+  });
 });
 
-describe.each(RESOURCES)("legacy alias isolation: $legacy", ({ legacy, idKey, model }) => {
+describe.each(LEGACY_RESOURCES)("legacy alias isolation: $legacy", ({ legacy, idKey, model }) => {
   it("legacy list with a session shows only the caller's tenant", async () => {
     const res = await agentA.get(`${API}${legacy}/getall`);
     expect(res.status).toBe(200);
     const key = Object.keys(res.body).find((k) => Array.isArray(res.body[k]))!;
-    expect(idsOf(res.body[key])).not.toContain(B.ids[idKey]);
+    expect(idsOf(res.body[key])).not.toContain(idOf(B, idKey));
   });
 
   it("legacy get/delete of another tenant's record is 404", async () => {
-    expect((await agentA.get(`${API}${legacy}/get/${B.ids[idKey]}`)).status).toBe(404);
-    expect((await agentA.delete(`${API}${legacy}/delete/${B.ids[idKey]}`)).status).toBe(404);
-    expect(await model.countDocuments({ _id: B.ids[idKey], tenantId: B.tenantId })).toBe(1);
+    expect((await agentA.get(`${API}${legacy}/get/${idOf(B, idKey)}`)).status).toBe(404);
+    expect((await agentA.delete(`${API}${legacy}/delete/${idOf(B, idKey)}`)).status).toBe(404);
+    expect(await model.countDocuments({ _id: idOf(B, idKey), tenantId: B.tenantId })).toBe(1);
+  });
+});
+
+describe("activity log (audit) isolation", () => {
+  it("a tenant sees only its own events, whatever it puts in the query", async () => {
+    // One event in each tenant.
+    await agentA.patch(`${API}/client/portfolio/profile`).send({ headline: "A" });
+    const agentB = await loginAs(B.email);
+    await agentB.patch(`${API}/client/portfolio/profile`).send({ headline: "B" });
+
+    const res = await agentA.get(`${API}/client/audit-events?tenantId=${B.tenantId}&limit=100`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.length).toBeGreaterThan(0);
+    const own = await AuditEvent.find({ tenantId: A.tenantId }).select("_id").lean();
+    const ownIds = new Set(own.map((e) => String(e._id)));
+    for (const item of res.body.data as { id: string; tenant?: unknown }[]) {
+      expect(ownIds.has(item.id)).toBe(true);
+      expect(item.tenant).toBeUndefined();
+    }
+    expect(res.body.meta.total).toBe(res.body.data.length);
+  });
+
+  it("the platform audit log is closed to tenants and to publishable keys", async () => {
+    expect((await agentA.get(`${API}/admin/audit-events`)).status).toBe(403);
+    const asKey = await request(app).get(`${API}/client/audit-events`).set("X-Portfolio-Key", A.key);
+    expect(asKey.status).toBe(401);
+  });
+
+  it("a Super Admin has no tenant activity log (no tenant)", async () => {
+    const ops = await makeSuperAdmin();
+    expect((await ops.get(`${API}/client/audit-events`)).status).toBe(403);
   });
 });
 

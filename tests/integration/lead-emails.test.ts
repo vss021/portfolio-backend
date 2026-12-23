@@ -53,7 +53,7 @@ const accept = (id: string) => {
     .filter(Boolean)
     .at(-1);
   if (!token) throw new Error(`no invitation emailed for lead ${id}`);
-  return request(app).post(`${API}/public/invitations/${token}/accept`);
+  return request(app).post(`${API}/public/invitations/${token}/accept`).send({ password: "Chosen-Passw0rd" });
 };
 const emailNotes = async (id: string) =>
   ((await Lead.findById(id).lean())?.activities ?? []).filter((a) => a.type === "email").map((a) => a.note);
@@ -94,7 +94,7 @@ describe("onboarding emails", () => {
     expect(sent()[0]!.html).toContain("https://meet.example/new");
   });
 
-  it("approval emails an Accept invitation link; accepting emails the sign-in details", async () => {
+  it("approval emails an Accept invitation link; accepting emails a confirmation without credentials", async () => {
     const id = await createLead();
     await toDemo(id);
     await move(id, { stage: "approved", demo: { status: "completed", outcome: "Great" } });
@@ -110,10 +110,14 @@ describe("onboarding emails", () => {
 
     const welcome = sent().at(-1)!;
     expect(welcome).toMatchObject({ to: booking.email, subject: "Your Jane Designs dashboard is ready" });
-    expect(welcome.html).toMatch(/Tmp-[\w-]+9a/); // the temporary password
+    // The client chose their password on the invitation page: it is never emailed.
+    for (const body of [welcome.html, welcome.text]) {
+      expect(body).not.toMatch(/Tmp-|Temporary password/i);
+      expect(body).not.toContain("Chosen-Passw0rd");
+    }
     expect(welcome.html).toMatch(/href="https?:\/\/[^"]+\/login"/);
     expect(await emailNotes(id)).toEqual(
-      expect.arrayContaining([`Sign-in details emailed to ${booking.email}`]),
+      expect.arrayContaining([`Workspace confirmation emailed to ${booking.email}`]),
     );
   });
 

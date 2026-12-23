@@ -11,6 +11,7 @@ import * as schemas from "./auth.schemas";
 export const authRouter = Router()
   .post("/login", authLimiter, validate({ body: schemas.loginSchema }), authController.login)
   .post("/logout", authController.logout)
+  .post("/logout-all", authenticate, authController.logoutAll)
   .get("/me", authenticate, authController.me)
   .put(
     "/password",

@@ -3,6 +3,7 @@ import { type Request, type Response } from "express";
 import { actorOf, asyncHandler, respond } from "@/shared/http";
 
 import {
+  type AcceptInvitationInput,
   type AddActivityInput,
   type AddNoteInput,
   type BookingInput,
@@ -87,8 +88,10 @@ export const leadController = {
     respond(res, 200, { data: await leadService.getInvitation(req.params.token) });
   }),
 
-  acceptInvitation: asyncHandler(async (req: Request<TokenParams>, res: Response) => {
-    const data = await leadService.acceptInvitation(req.params.token, actorOf(req));
-    respond(res, 201, { message: "Invitation accepted. Your workspace is ready.", data });
-  }),
+  acceptInvitation: asyncHandler(
+    async (req: Request<TokenParams, unknown, AcceptInvitationInput>, res: Response) => {
+      const data = await leadService.acceptInvitation(req.params.token, req.body.password, actorOf(req));
+      respond(res, 201, { message: "Invitation accepted. Your workspace is ready.", data });
+    },
+  ),
 };

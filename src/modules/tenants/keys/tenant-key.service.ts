@@ -12,6 +12,8 @@ const CACHE_TTL_MS = 30_000; // bounds how long a revocation takes on other inst
 const CACHE_MAX_ENTRIES = 10_000;
 const LAST_USED_THROTTLE_MS = 5 * 60_000;
 export const ROTATION_GRACE_MS = 24 * 60 * 60_000;
+/** Key history shown in dashboards: the active key plus recent ones. */
+export const KEY_HISTORY_LIMIT = 20;
 
 export interface VerifiedKey {
   keyId: string;
@@ -78,20 +80,81 @@ export const tenantKeyService = {
     return { keyId, token };
   },
 
-  /** Old active keys keep working for a grace window, then expire. */
+  /**
+   * Old active keys keep working for a grace window, then expire. The new key
+   * inherits the allowed origins of the key(s) it replaces: rotating must
+   * never silently widen access to "any site".
+   */
   async rotate(tenantId: string, opts: { actor?: Actor; reason?: string | undefined } = {}) {
     const now = new Date();
+    const tenantObjectId = new Types.ObjectId(tenantId);
+    const current = await TenantKey.find({ tenantId: tenantObjectId, status: "active" })
+      .select("allowedOrigins")
+      .lean()
+      .exec();
+    const allowedOrigins = [...new Set(current.flatMap((k) => k.allowedOrigins ?? []))];
     await TenantKey.updateMany(
-      { tenantId: new Types.ObjectId(tenantId), status: "active" },
+      { tenantId: tenantObjectId, status: "active" },
       { $set: { status: "rotated", rotatedAt: now, expiresAt: new Date(now.getTime() + ROTATION_GRACE_MS) } },
     ).exec();
     tenantKeyService.clearCache();
-    const issued = await tenantKeyService.issue(tenantId, { ...(opts.actor && { actor: opts.actor }) });
+    const issued = await tenantKeyService.issue(tenantId, {
+      ...(opts.actor && { actor: opts.actor }),
+      allowedOrigins,
+    });
     await keyEvent("tenant_key.rotated", tenantId, opts.actor ?? {}, {
       keyId: issued.keyId,
       reason: opts.reason,
     });
     return issued;
+  },
+
+  /** Sets which browser origins may use a (non-revoked) key of this tenant. */
+  async updateOrigins(
+    tenantId: string,
+    keyId: string,
+    allowedOrigins: string[],
+    opts: { actor?: Actor } = {},
+  ) {
+    const key = await TenantKey.findOneAndUpdate(
+      { tenantId: new Types.ObjectId(tenantId), keyId, status: { $ne: "revoked" } },
+      { $set: { allowedOrigins } },
+      { new: true },
+    )
+      .select("keyId status allowedOrigins createdAt lastUsedAt rotatedAt expiresAt revokedAt")
+      .lean()
+      .exec();
+    if (!key) return null;
+    tenantKeyService.clearCache();
+    await keyEvent("tenant_key.origins_updated", tenantId, opts.actor ?? {}, { keyId });
+    return key;
+  },
+
+  /**
+   * Ends a rotated key's grace window now (e.g. the old key leaked). The
+   * active key cannot be revoked here: the site would be left with no key.
+   */
+  async revokeRotated(
+    tenantId: string,
+    keyId: string,
+    opts: { actor?: Actor; reason?: string | undefined } = {},
+  ) {
+    const actor = opts.actor ?? {};
+    const result = await TenantKey.updateOne(
+      { tenantId: new Types.ObjectId(tenantId), keyId, status: "rotated" },
+      {
+        $set: {
+          status: "revoked",
+          revokedAt: new Date(),
+          revocationReason: opts.reason ?? "Revoked by the workspace admin.",
+          ...(actor.userId && { revokedBy: new Types.ObjectId(actor.userId) }),
+        },
+      },
+    ).exec();
+    if (result.modifiedCount === 0) return false;
+    tenantKeyService.clearCache();
+    await keyEvent("tenant_key.revoked", tenantId, actor, { keyId, reason: opts.reason });
+    return true;
   },
 
   async revokeAll(tenantId: string, opts: { actor?: Actor; reason: string }): Promise<void> {
@@ -111,11 +174,12 @@ export const tenantKeyService = {
     await keyEvent("tenant_key.revoked", tenantId, actor, { reason: opts.reason });
   },
 
-  /** Metadata for display, never the hash or the token. */
-  listMetadata(tenantId: string) {
+  /** Metadata for display (newest first, bounded), never the hash or the token. */
+  listMetadata(tenantId: string, limit = KEY_HISTORY_LIMIT) {
     return TenantKey.find({ tenantId: new Types.ObjectId(tenantId) })
       .select("keyId status allowedOrigins createdAt lastUsedAt rotatedAt expiresAt revokedAt")
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit)
       .lean()
       .exec();
   },

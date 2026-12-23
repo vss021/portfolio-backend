@@ -67,6 +67,11 @@ export const createContentController = (service: ControllerService, cfg: Content
       respond(res, 200, { message: `${cfg.label} updated!`, data: item });
     }),
 
+    reorder: asyncHandler(async (req: Request<object, unknown, { ids: string[] }>, res: Response) => {
+      const data = await service.reorder(req.tenantContext!, req.body.ids, actorOf(req));
+      respond(res, 200, { message: "Order saved.", data });
+    }),
+
     remove: asyncHandler(async (req: Request<{ id: string }>, res: Response) => {
       await service.remove(req.tenantContext!, req.params.id, actorOf(req));
       respond(res, 200, { message: `${cfg.label} deleted successfully.` });

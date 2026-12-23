@@ -50,6 +50,11 @@ export class TenantRepository<T> {
     return this.#base.updateOne(this.#byId(ctx, id), update);
   }
 
+  /** Many `$set`s by id in one round trip; every filter is tenant-scoped. Returns matched count. */
+  bulkSetByIds(ctx: TenantContext, updates: { id: string; set: Record<string, unknown> }[]): Promise<number> {
+    return this.#base.bulkSet(updates.map(({ id, set }) => ({ filter: this.#byId(ctx, id), set })));
+  }
+
   deleteById(ctx: TenantContext, id: string): Promise<WithId<T> | null> {
     return this.#base.deleteOne(this.#byId(ctx, id));
   }

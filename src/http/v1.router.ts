@@ -1,6 +1,7 @@
 import { Router } from "express";
 
 import { accountRouter } from "@/modules/account";
+import { clientAuditRouter } from "@/modules/audit";
 import { authenticate, authRouter } from "@/modules/auth";
 import { publicBookingRouter, publicInvitationRouter } from "@/modules/leads";
 import { adminRouter } from "@/modules/platform";
@@ -32,7 +33,11 @@ export const v1Router = (): Router => {
     .use("/portfolio", publicPortfolioRouter())
     .use("/contact-messages", publicContactRouter());
 
-  const clientFamily = Router().use(authenticate).use(clientTenantRouter).use(clientPortfolioRouter());
+  const clientFamily = Router()
+    .use(authenticate)
+    .use(clientTenantRouter)
+    .use("/audit-events", clientAuditRouter)
+    .use(clientPortfolioRouter());
 
   return (
     Router()

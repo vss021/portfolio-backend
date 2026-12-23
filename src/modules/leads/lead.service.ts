@@ -41,7 +41,17 @@ const OPEN_STAGES: LeadStage[] = LEAD_STAGE_VALUES.filter(
   (s) => !([LEAD_STAGE.COMPLETED, LEAD_STAGE.REJECTED, LEAD_STAGE.CANCELLED] as LeadStage[]).includes(s),
 );
 
-const activity = (
+/**
+ * Growth bounds for the arrays embedded in a lead (MongoDB documents are
+ * capped at 16 MB). Notes are written by people: past the cap a new note is
+ * refused. Activities are mostly written by the system (stage changes,
+ * emails), so refusing would break business flows: the timeline instead keeps
+ * the newest MAX_LEAD_ACTIVITIES entries and drops the oldest.
+ */
+export const MAX_LEAD_NOTES = 500;
+export const MAX_LEAD_ACTIVITIES = 1000;
+
+const activityEntry = (
   type: ILeadActivity["type"],
   actor: Actor,
   extra: Partial<ILeadActivity> = {},
@@ -50,6 +60,12 @@ const activity = (
   createdAt: new Date(),
   ...(actor.userId && { actorUserId: new Types.ObjectId(actor.userId) }),
   ...extra,
+});
+
+/** `$push` operand appending one activity while keeping only the newest MAX_LEAD_ACTIVITIES. */
+const activity = (...args: Parameters<typeof activityEntry>) => ({
+  $each: [activityEntry(...args)],
+  $slice: -MAX_LEAD_ACTIVITIES,
 });
 
 const emit = (type: string, actor: Actor, leadId: string, metadata?: Record<string, string>) =>
@@ -185,15 +201,16 @@ const freeTenantSlug = async (name: string): Promise<string> => {
 /**
  * Accepted invitation → workspace (PRD FR-020..023). Creates, in order:
  * tenant (status `provisioning`, unique per lead, named after the portfolio),
- * Client Admin with a temporary password, initial profile, publishable key;
- * then completes the lead and emails the sign-in details.
+ * Client Admin with the password the client chose on the invitation page,
+ * initial profile, publishable key; then completes the lead and emails a
+ * "workspace ready" confirmation (no credentials are ever emailed).
  *
  * Idempotency: `Tenant.approvedLeadId` is unique, so a retry cannot create a
  * second workspace. On any failure, everything created so far is removed
  * (compensation; local MongoDB has no multi-document transactions without a
  * replica set).
  */
-const provisionWorkspace = async (lead: ILead & { _id: Types.ObjectId }, actor: Actor) => {
+const provisionWorkspace = async (lead: ILead & { _id: Types.ObjectId }, password: string, actor: Actor) => {
   const id = String(lead._id);
   if (await userService.exists({ email: lead.email })) {
     throw ApiError.conflict(
@@ -212,12 +229,11 @@ const provisionWorkspace = async (lead: ILead & { _id: Types.ObjectId }, actor: 
     });
     created.tenantId = tenant.id;
 
-    // Meets the password policy; emailed to the client, who changes it after signing in.
-    const temporaryPassword = `Tmp-${crypto.randomBytes(9).toString("base64url")}9a`;
+    // Chosen by the client on the invitation page (validated against the password policy).
     const user = await userService.create({
       fullName: lead.name,
       email: lead.email,
-      password: temporaryPassword,
+      password,
       role: ROLES.CLIENT_ADMIN,
       tenantId: new Types.ObjectId(tenant.id),
     });
@@ -250,7 +266,6 @@ const provisionWorkspace = async (lead: ILead & { _id: Types.ObjectId }, actor: 
       name: lead.name,
       workspaceName: tenant.name,
       email: lead.email,
-      temporaryPassword,
     });
     await recordEmail(id, actor, email);
 
@@ -295,7 +310,7 @@ export const leadService = {
       requestId,
       ...(duplicate && { flags: ["possible_duplicate"], duplicateOfLeadId: duplicate._id }),
       activities: [
-        activity("created", {}, { note: "Booking form submitted", toStage: LEAD_STAGE.NEW_REQUEST }),
+        activityEntry("created", {}, { note: "Booking form submitted", toStage: LEAD_STAGE.NEW_REQUEST }),
       ],
     });
     await emit("lead.created", { requestId }, String(lead._id));
@@ -369,6 +384,13 @@ export const leadService = {
     const from = lead.stage;
     const to = input.stage;
     const now = new Date();
+    const leavingPause = PAUSED_STAGES.includes(from) && !PAUSED_STAGES.includes(to);
+    // Leaving on_hold / no_response: the pause's stored data no longer applies.
+    // A new reason (e.g. moving to rejected) replaces closedReason instead.
+    const $unset = {
+      ...(leavingPause && { stageBeforePause: 1 }),
+      ...(leavingPause && !input.reason && { closedReason: 1 }),
+    };
     const update: UpdateQuery<ILead> = {
       $set: {
         stage: to,
@@ -386,7 +408,7 @@ export const leadService = {
         ...(PAUSED_STAGES.includes(to) && { stageBeforePause: from }),
         ...(input.reason && { closedReason: input.reason }),
       },
-      ...(PAUSED_STAGES.includes(from) && !PAUSED_STAGES.includes(to) && { $unset: { stageBeforePause: 1 } }),
+      ...(Object.keys($unset).length > 0 && { $unset }),
       $push: {
         activities: activity("stage_change", actor, {
           fromStage: from,
@@ -448,6 +470,7 @@ export const leadService = {
       { _id: id },
       { $push: { activities: activity(input.type, actor, { note: input.note }) } },
     ).exec();
+    await emit("lead.activity_added", actor, id, { type: input.type });
     return leadService.get(id);
   },
 
@@ -459,7 +482,17 @@ export const leadService = {
       createdAt: new Date(),
       ...(actor.userId && { authorUserId: new Types.ObjectId(actor.userId) }),
     };
-    await Lead.updateOne({ _id: id }, { $push: { notes: note } }, { runValidators: true }).exec();
+    // Atomic cap: matches only while the array has fewer than MAX_LEAD_NOTES notes.
+    const res = await Lead.updateOne(
+      { _id: id, [`notes.${MAX_LEAD_NOTES - 1}`]: { $exists: false } },
+      { $push: { notes: note } },
+      { runValidators: true },
+    ).exec();
+    if (!res.matchedCount) {
+      throw ApiError.conflict(
+        `This lead already has ${MAX_LEAD_NOTES} notes. Delete or edit an older note instead.`,
+      );
+    }
     await emit("lead.note_added", actor, id);
     return leadService.get(id);
   },
@@ -513,11 +546,11 @@ export const leadService = {
 
   /**
    * Public: the client accepts their invitation. This is the ONLY way a lead
-   * becomes `completed`: it creates the workspace and emails the sign-in
-   * details. Claimed atomically first, so a double click or two tabs cannot
+   * becomes `completed`: it creates the workspace with the password the
+   * client chose and emails a confirmation. Claimed atomically first, so a double click or two tabs cannot
    * provision twice; the claim is released if provisioning fails.
    */
-  async acceptInvitation(token: string, actor: Actor) {
+  async acceptInvitation(token: string, password: string, actor: Actor) {
     const lead = await findInvitation(token);
     const claim = await Lead.updateOne(
       { _id: lead._id, stage: LEAD_STAGE.APPROVED, "invitation.acceptedAt": { $exists: false } },
@@ -526,7 +559,7 @@ export const leadService = {
     if (!claim.modifiedCount) throw invitationError("used");
 
     try {
-      return await provisionWorkspace(lead, actor);
+      return await provisionWorkspace(lead, password, actor);
     } catch (err) {
       await Lead.updateOne({ _id: lead._id }, { $unset: { "invitation.acceptedAt": 1 } }).exec();
       throw err;

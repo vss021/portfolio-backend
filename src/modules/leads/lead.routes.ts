@@ -74,6 +74,6 @@ export const publicInvitationRouter = Router()
   .get("/:token", validate({ params: schemas.invitationParamsSchema }), leadController.getInvitation)
   .post(
     "/:token/accept",
-    validate({ params: schemas.invitationParamsSchema }),
+    validate({ params: schemas.invitationParamsSchema, body: schemas.acceptInvitationSchema }),
     leadController.acceptInvitation,
   );

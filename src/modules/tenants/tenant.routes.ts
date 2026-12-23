@@ -5,7 +5,15 @@ import { authorize, PERMISSIONS } from "@/shared/rbac";
 import { idParamSchema } from "@/shared/validation";
 
 import { tenantAdminController, tenantController } from "./tenant.controller";
-import { changeTenantStatusSchema, listTenantsSchema, rotateKeySchema } from "./tenant.schemas";
+import {
+  changeTenantStatusSchema,
+  keyIdParamSchema,
+  listTenantsSchema,
+  rotateKeySchema,
+  rotateOwnKeySchema,
+  updateKeyOriginsSchema,
+  updateTenantSettingsSchema,
+} from "./tenant.schemas";
 import { requireTenantAccess } from "./tenant-access.middleware";
 
 const P = PERMISSIONS;
@@ -13,11 +21,35 @@ const P = PERMISSIONS;
 /** Mounted under /client (session already authenticated). */
 export const clientTenantRouter = Router()
   .get("/tenant", authorize(P.TENANT_DASHBOARD_READ), requireTenantAccess("read"), tenantController.getOwn)
-  .get(
-    "/tenant-key",
-    authorize(P.TENANT_KEY_READ),
-    requireTenantAccess("read"),
-    tenantController.listOwnKeys,
+  .patch(
+    "/tenant/settings",
+    authorize(P.PORTFOLIO_WRITE),
+    requireTenantAccess("write"),
+    validate({ body: updateTenantSettingsSchema }),
+    tenantController.updateOwnSettings,
+  )
+  .get("/tenant-key", authorize(P.TENANT_KEY_READ), requireTenantAccess("read"), tenantController.listOwnKeys)
+  // Self-service key management. "write" access: suspended or offboarding workspaces are read-only.
+  .post(
+    "/tenant-key/rotate",
+    authorize(P.TENANT_KEY_MANAGE_OWN),
+    requireTenantAccess("write"),
+    validate({ body: rotateOwnKeySchema }),
+    tenantController.rotateOwnKey,
+  )
+  .patch(
+    "/tenant-key/:keyId/origins",
+    authorize(P.TENANT_KEY_MANAGE_OWN),
+    requireTenantAccess("write"),
+    validate({ params: keyIdParamSchema, body: updateKeyOriginsSchema }),
+    tenantController.updateOwnKeyOrigins,
+  )
+  .post(
+    "/tenant-key/:keyId/revoke",
+    authorize(P.TENANT_KEY_MANAGE_OWN),
+    requireTenantAccess("write"),
+    validate({ params: keyIdParamSchema }),
+    tenantController.revokeOwnRotatedKey,
   );
 
 /** Mounted at /admin/tenants (Super Admin, already authenticated). */

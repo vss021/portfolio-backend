@@ -45,6 +45,12 @@ const preferencesSchema = new Schema<PanelPreferences>(
   { _id: false },
 );
 
+/** The role an update query sets (`{ $set: { role } }` or `{ role }`), if any. */
+const roleInUpdate = (query: mongoose.Query<unknown, IUser>): IUser["role"] | undefined => {
+  const update = query.getUpdate() as { $set?: { role?: IUser["role"] }; role?: IUser["role"] } | null;
+  return update?.$set?.role ?? update?.role;
+};
+
 // Global login identity: email is globally unique (PRD §5.6).
 const userSchema = new Schema<IUser, UserModel, IUserMethods>(
   {
@@ -57,9 +63,12 @@ const userSchema = new Schema<IUser, UserModel, IUserMethods>(
       ref: "Tenant",
       index: true,
       validate: {
-        validator(this: IUser, v: unknown) {
+        validator(this: IUser | mongoose.Query<unknown, IUser>, v: unknown) {
           // Tenant roles must belong to a tenant; platform roles must not.
-          return TENANT_ROLES.includes(this.role) ? !!v : !v;
+          // Under update validators `this` is the Query: read the role being set.
+          const role = this instanceof mongoose.Query ? roleInUpdate(this) : this.role;
+          if (role === undefined) return true; // role untouched by this update; saves re-check it
+          return TENANT_ROLES.includes(role) ? !!v : !v;
         },
         message: "tenantId is required for tenant roles and forbidden for platform roles.",
       },

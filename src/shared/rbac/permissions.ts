@@ -18,6 +18,8 @@ export const PERMISSIONS = {
   MESSAGES_READ: "messages:read",
   MESSAGES_DELETE: "messages:delete",
   AUDIT_READ_TENANT: "audit:read:tenant",
+  /** Rotate the OWN tenant's key, set its allowed origins, end a rotated key's grace early. */
+  TENANT_KEY_MANAGE_OWN: "tenant:key:manage:own",
 
   // Shared
   TENANT_KEY_READ: "tenant:key:read",

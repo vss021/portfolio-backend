@@ -42,9 +42,15 @@ export const messageService = {
     });
   },
 
-  async setRead(ctx: TenantContext, id: string, isRead: boolean) {
+  async setRead(ctx: TenantContext, id: string, isRead: boolean, actor: Actor) {
     const message = await repo.updateById(ctx, id, { $set: { isRead } });
     if (!message) throw ApiError.notFound("Message");
+    await eventBus.publish({
+      type: isRead ? "message.marked_read" : "message.marked_unread",
+      actor,
+      tenantId: ctx.tenantId,
+      target: { type: "Message", id },
+    });
     return message;
   },
 

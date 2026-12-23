@@ -22,6 +22,7 @@ import {
   tenantGuards,
 } from "@/modules/portfolio";
 import { requireTenantAccess, resolvePublicTenant } from "@/modules/tenants";
+import { ApiError } from "@/shared/http";
 import { authLimiter, contactLimiter } from "@/shared/http/middleware/rate-limit";
 import { publicCache } from "@/shared/http/middleware/security";
 import { validateFiles } from "@/shared/http/middleware/upload";
@@ -31,6 +32,14 @@ import { idParamSchema } from "@/shared/validation";
 
 import { legacyAccountController, legacyProfileUpdateSchema } from "./legacy-account.controller";
 import { type LegacyKeys, legacyShape } from "./legacy-response";
+
+/** Answers 405 with an `Allow` header for a method a path no longer accepts. */
+const methodNotAllowed =
+  (allow: string): RequestHandler =>
+  (_req, res, next) => {
+    res.setHeader("Allow", allow);
+    next(new ApiError("METHOD_NOT_ALLOWED", `Use ${allow} for this endpoint.`));
+  };
 
 /** Old path prefixes and response keys per content resource. */
 const LEGACY_CONTENT: Record<string, { paths: string[]; keys: LegacyKeys }> = {
@@ -136,31 +145,34 @@ const legacyUserRouter = (): Router => {
     authController.changePassword,
   ];
 
-  return Router()
-    .post("/login", authLimiter, validate({ body: authSchemas.loginSchema }), legacyAccountController.login)
-    .post("/logout", authController.logout)
-    .get("/logout", authController.logout)
-    .get("/me", authenticate, legacyAccountController.me)
-    .get(
-      "/portfolio",
-      resolvePublicTenant({ allowLegacyDefault: true }),
-      publicCache(120),
-      profileController.getPublic,
-    )
-    .post(
-      "/password/forgot",
-      authLimiter,
-      validate({ body: authSchemas.forgotPasswordSchema }),
-      authController.forgotPassword,
-    )
-    .put(
-      "/password/reset/:token",
-      authLimiter,
-      validate({ params: authSchemas.resetTokenParamsSchema, body: authSchemas.resetPasswordSchema }),
-      legacyAccountController.resetPassword,
-    )
-    .put(["/me/profile/update", "/update/profile"], ...profileUpdate)
-    .put(["/password/update", "/update/password"], ...changePassword);
+  return (
+    Router()
+      .post("/login", authLimiter, validate({ body: authSchemas.loginSchema }), legacyAccountController.login)
+      .post("/logout", authController.logout)
+      // Logging out changes state, so it must not be a GET (CSRF via <img src>).
+      .get("/logout", methodNotAllowed("POST"))
+      .get("/me", authenticate, legacyAccountController.me)
+      .get(
+        "/portfolio",
+        resolvePublicTenant({ allowLegacyDefault: true }),
+        publicCache(120),
+        profileController.getPublic,
+      )
+      .post(
+        "/password/forgot",
+        authLimiter,
+        validate({ body: authSchemas.forgotPasswordSchema }),
+        authController.forgotPassword,
+      )
+      .put(
+        "/password/reset/:token",
+        authLimiter,
+        validate({ params: authSchemas.resetTokenParamsSchema, body: authSchemas.resetPasswordSchema }),
+        legacyAccountController.resetPassword,
+      )
+      .put(["/me/profile/update", "/update/profile"], ...profileUpdate)
+      .put(["/password/update", "/update/password"], ...changePassword)
+  );
 };
 
 export const legacyRouter = (): Router => {

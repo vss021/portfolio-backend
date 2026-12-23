@@ -1,3 +1,4 @@
+import { tenantService } from "@/modules/tenants";
 import { TenantRepository } from "@/shared/database";
 import { type Actor, eventBus } from "@/shared/events";
 import { ApiError } from "@/shared/http";
@@ -51,12 +52,22 @@ export const profileService = {
     return profile;
   },
 
-  /** Allowlisted public view; contact details only if the owner opted in. */
+  /**
+   * Allowlisted public view; contact details only if the owner opted in.
+   * `contactFormEnabled` tells the site whether to show its contact form.
+   */
   async getPublic(ctx: TenantContext) {
-    const profile = await repo.findOne(ctx, {}, PUBLIC_FIELDS);
+    const [profile, contactFormEnabled] = await Promise.all([
+      repo.findOne(ctx, {}, PUBLIC_FIELDS),
+      tenantService.isContactFormEnabled(ctx.tenantId),
+    ]);
     if (!profile) throw ApiError.notFound("Portfolio profile");
     const { showContactDetails, contactEmail, phone, ...publicFields } = profile;
-    return showContactDetails ? { ...publicFields, contactEmail, phone } : publicFields;
+    return {
+      ...publicFields,
+      ...(showContactDetails && { contactEmail, phone }),
+      contactFormEnabled,
+    };
   },
 
   async update(ctx: TenantContext, input: UpdateProfileInput, files: ProfileFiles, actor: Actor) {

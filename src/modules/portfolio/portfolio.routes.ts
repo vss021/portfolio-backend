@@ -78,9 +78,10 @@ export const clientPortfolioRouter = (): Router => {
       validate({ query: listMessagesSchema }),
       messageController.list,
     )
+    // A state change: suspended/offboarding workspaces are read-only.
     .patch(
       "/messages/:id/read",
-      ...tenantGuards.read(P.MESSAGES_READ),
+      ...tenantGuards.write(P.MESSAGES_READ),
       validate({ params: idParamSchema, body: markReadSchema }),
       messageController.markRead,
     )

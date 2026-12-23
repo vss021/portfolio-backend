@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { email, listQuerySchema, objectId, requiredText } from "@/shared/validation";
+import { email, listQuerySchema, objectId, password, requiredText } from "@/shared/validation";
 
 import { DEMO_STATUS, LEAD_STAGE_VALUES } from "./lead.policy";
 
@@ -99,7 +99,11 @@ export const invitationParamsSchema = z.object({
   token: z.string().regex(/^[a-f0-9]{64}$/i, "This invitation link is not valid."),
 });
 
+/** Accepting an invitation: the client chooses their own password (none is ever emailed). */
+export const acceptInvitationSchema = z.object({ password });
+
 export type BookingInput = z.infer<typeof bookingSchema>;
+export type AcceptInvitationInput = z.infer<typeof acceptInvitationSchema>;
 export type ListLeadsQuery = z.infer<typeof listLeadsSchema>;
 export type ChangeStageInput = z.infer<typeof changeStageSchema>;
 export type UpdateLeadInput = z.infer<typeof updateLeadSchema>;

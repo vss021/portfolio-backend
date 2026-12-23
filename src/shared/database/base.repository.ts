@@ -87,6 +87,21 @@ export class BaseRepository<T> {
     return this.updateOne({ _id: id }, update);
   }
 
+  /**
+   * One round trip for many `$set` updates (each with its own filter).
+   * Returns how many documents matched.
+   */
+  async bulkSet(updates: { filter: FilterQuery<T>; set: Record<string, unknown> }[]): Promise<number> {
+    if (!updates.length) return 0;
+    const res = await this.model.bulkWrite(
+      updates.map(({ filter, set }) => ({
+        updateOne: { filter, update: { $set: set } },
+      })) as Parameters<Model<T>["bulkWrite"]>[0],
+      { ordered: false },
+    );
+    return res.matchedCount;
+  }
+
   deleteOne(filter: FilterQuery<T>): Promise<WithId<T> | null> {
     return this.model.findOneAndDelete(filter).lean<WithId<T>>().exec();
   }

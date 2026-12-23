@@ -7,6 +7,8 @@ export interface AuthUser {
   role: Role;
   /** Set for tenant-bound roles (client_admin); never for super_admin. */
   tenantId?: string;
+  /** Server-side session id (JWT `jti`) of the current request. */
+  sessionId: string;
 }
 
 declare global {

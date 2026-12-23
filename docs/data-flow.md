@@ -167,6 +167,10 @@ flowchart TD
   E2 --> R
 ```
 
+Every create also emits `content.created`, and every update that changes more than the status emits `content.updated`. Metadata is `{ resource }` only, never the payload.
+
+**Ordering:** `PUT /client/{resource}/order` with `{ ids }` checks that every id belongs to the session tenant (one count query), then writes `sortOrder = position` for all of them in one tenant-scoped `bulkWrite` (`TenantRepository.bulkSetByIds`). Any foreign or unknown id → 404 and nothing is written. Lists sorted by `sortOrder` (the public default) break ties on `createdAt` descending.
+
 The ordering **upload → write DB → delete old** guarantees the database never points at a missing file. The worst case is an orphaned asset, never a broken record. Deletes refuse any `public_id` under another tenant's prefix.
 
 **Visibility rules:**
@@ -178,9 +182,10 @@ The ordering **upload → write DB → delete old** guarantees the database neve
 
 ## 5. Public profile & contact messages
 
-- `GET /public/portfolio/profile` returns the allowlisted profile. `contactEmail` and `phone` are included only if the owner set `showContactDetails`.
+- `GET /public/portfolio/profile` returns the allowlisted profile. `contactEmail` and `phone` are included only if the owner set `showContactDetails`. It also returns `contactFormEnabled`, so the site can hide a form that would be refused.
+- The Client Admin turns the form on or off with `PATCH /client/tenant/settings` (audited `tenant.settings_updated`).
 - `POST /public/contact-messages`:
-  1. The tenant comes from the key, and the tenant's `settings.contactFormEnabled` is checked.
+  1. The tenant comes from the key, and the tenant's `settings.contactFormEnabled` is checked (`403` when off).
   2. A **honeypot** field (`website`): if filled, the message is silently dropped but the response is identical, so bots learn nothing.
   3. Rate-limited per tenant and per IP. Message bodies are never logged.
 
@@ -190,14 +195,16 @@ The ordering **upload → write DB → delete old** guarantees the database neve
 flowchart LR
   subgraph Publishers
     auth["authService<br/>auth.login · auth.password_*"]
-    content["content service<br/>content.published · unpublished · deleted"]
+    content["content service<br/>content.created · updated · published · unpublished · deleted · reordered"]
     profile["profileService<br/>portfolio_profile.updated"]
-    msg["messageService<br/>message.deleted"]
-    keys["tenantKeyService<br/>tenant_key.issued · rotated · revoked"]
+    msg["messageService<br/>message.marked_read · marked_unread · deleted"]
+    keys["tenantKeyService<br/>tenant_key.issued · rotated · revoked · origins_updated"]
+    tenants["tenant services<br/>tenant.status_changed · settings_updated"]
+    leads["leadService<br/>lead.* (no tenantId)"]
     cli["CLI<br/>user.role_changed · super_admin_bootstrapped"]
   end
   bus(("eventBus"))
-  auth & content & profile & msg & keys & cli --> bus
+  auth & content & profile & msg & keys & tenants & leads & cli --> bus
   bus --> audit["audit subscriber → AuditEvent (append-only)"]
   bus -.-> future["future: notifications, webhooks, usage metering"]
 ```
@@ -212,6 +219,8 @@ Each audit record contains:
 
 Update and delete operations on `AuditEvent` throw. Passwords, tokens, full keys and message bodies are never recorded.
 
+**Reading the log** (`modules/audit/audit.query.ts`): one aggregation per page (`$match` → `$sort createdAt desc` → `$skip/$limit` → `$lookup` of the actor in `users`, and for the admin view the tenant in `tenants`), plus a `countDocuments`. Super Admins read everything (`GET /admin/audit-events`). Client Admins read only their tenant's events (`GET /client/audit-events`): the tenant comes from the session, `lead.*`, `user.*`, `platform.*` and `cli.*` actions are excluded, and `ip`/`userAgent`/`requestId` are stripped from metadata. There is no retention policy yet, and an unfiltered admin query sorts without a dedicated `createdAt` index (fine at current volume; add one before the collection grows large).
+
 ## 7. Publishable keys
 
 - **Format:** `pk_<16-hex keyId>_<48-hex secret>`. Only `sha256(token)` is stored, and the token is shown once.
@@ -220,7 +229,8 @@ Update and delete operations on `AuditEvent` throw. Passwords, tokens, full keys
   2. Look it up, then do a constant-time hash compare.
   3. Check status: `active`, or `rotated` and still inside its grace window.
   4. Cache the result (including negatives) for 30 s. This bounds revocation latency across instances.
-- **Rotation** marks existing keys `rotated`, valid for 24 h, and issues a new one. **Revocation** takes effect immediately on the current instance.
+- **Rotation** marks existing keys `rotated`, valid for 24 h, and issues a new one that **inherits the allowed origins** of the keys it replaces, so rotating never widens access to "any site". Admin rotation of an unknown tenant is a 404. **Revocation** takes effect immediately on the current instance.
+- **History:** key listings return the newest 20 keys.
 
 ## 8. Migration 001 and the dev seed
 
@@ -268,7 +278,8 @@ stateDiagram-v2
   cancelled --> [*]
 ```
 
-- **Exits:** every open stage can also go to `cancelled`. Entering `on_hold`, `no_response`, `rejected` or `cancelled` requires a reason. A paused lead resumes only to `stageBeforePause`, and resuming skips that stage's entry checks because the data was already recorded.
+- **Exits:** every open stage can also go to `cancelled`. Entering `on_hold`, `no_response`, `rejected` or `cancelled` requires a reason. A paused lead resumes only to `stageBeforePause`, and resuming skips that stage's entry checks because the data was already recorded. Resuming clears the pause's `closedReason`.
+- **Growth bounds:** at most 500 notes per lead (the 501st is refused with 409); the activity timeline keeps the newest 1000 entries (`$push` with `$slice`), so system-written activities never fail.
 - **Booking** creates only a lead (platform-scoped, no tenant). It stores the consent version, timezone and request id. A submission from an email seen in the last 30 days is flagged `possible_duplicate`.
 - **Every transition** is:
   1. validated server-side against `lead.policy.ts`;
@@ -278,23 +289,23 @@ stateDiagram-v2
   - An admin can resend it (`POST /admin/leads/:id/invitation`); a new token replaces the old one.
   - Pausing or cancelling the lead makes the link unusable.
   - **Admins cannot complete a lead**: there is no provisioning route and `completed` is not a stage transition.
-- **Provisioning** happens when the client accepts (`POST /public/invitations/:token/accept`). The acceptance is claimed atomically first (`invitation.acceptedAt`), so a double click cannot run it twice; the claim is released if provisioning fails.
+- **Provisioning** happens when the client accepts (`POST /public/invitations/:token/accept` with `{ password }`, validated against the password policy before anything is claimed). The acceptance is claimed atomically first (`invitation.acceptedAt`), so a double click cannot run it twice; the claim is released if provisioning fails.
   1. Create the tenant, named after the portfolio, with a free slug (`jane-designs`, then `jane-designs-2`, …) and `status: "provisioning"`. `approvedLeadId` is unique, so a retry cannot create a second workspace.
-  2. Create the Client Admin with a random temporary password.
+  2. Create the Client Admin with the password the client chose.
   3. Create the initial portfolio profile.
   4. Issue a publishable key.
   5. Set the lead to `completed` and record `tenantId`.
 
-  If any step fails, everything created so far is removed. This compensation replaces a transaction, because a standalone local MongoDB doesn't support multi-document transactions. The temporary password goes only into the sign-in email. The publishable key is never shown; a Super Admin rotates it on the Tenants page to get a token.
+  If any step fails, everything created so far is removed. This compensation replaces a transaction, because a standalone local MongoDB doesn't support multi-document transactions. No credentials are ever emailed. The publishable key is never shown at provisioning; the client rotates it on Site connection (or a Super Admin on the Tenants page) to get a token.
 
 - **Emails to the prospect** (`modules/leads/lead.notifications.ts` → `src/mail`):
 
-  | Trigger                                                              | Template                   | Content                                                                                   |
-  | -------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------- |
-  | Lead enters `demo`                                                   | `demo-scheduled`           | Date and time in the prospect's zone, meeting link, Join button                           |
-  | Demo time or link changed while in `demo` (`PATCH /admin/leads/:id`) | `demo-scheduled` (updated) | Same, headed "Your demo has been updated"                                                 |
-  | Lead enters `approved` (or the invitation is resent)                 | `lead-approved`            | Confirmation, **Accept invitation** button, expiry date, next steps                       |
-  | Client accepts the invitation                                        | `workspace-ready`          | Sign-in email, temporary password, button to `DASHBOARD_URL/login`, getting-started steps |
+  | Trigger                                                              | Template                   | Content                                                                             |
+  | -------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------- |
+  | Lead enters `demo`                                                   | `demo-scheduled`           | Date and time in the prospect's zone, meeting link, Join button                     |
+  | Demo time or link changed while in `demo` (`PATCH /admin/leads/:id`) | `demo-scheduled` (updated) | Same, headed "Your demo has been updated"                                           |
+  | Lead enters `approved` (or the invitation is resent)                 | `lead-approved`            | Confirmation, **Accept invitation** button, expiry date, next steps                 |
+  | Client accepts the invitation                                        | `workspace-ready`          | Sign-in email (no password), button to `DASHBOARD_URL/login`, getting-started steps |
   - Emails are sent after the change is saved. A mail failure never blocks or rolls back the stage change or provisioning.
   - Each outcome is added to the lead's activity timeline: "Demo invitation emailed to …" or "… could not be emailed …". Accepting also returns `emailed: boolean`, so the invitation page can tell the client whether to expect the email.
   - Resuming a paused lead does not send anything.

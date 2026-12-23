@@ -59,8 +59,27 @@ export const createContentService = <T extends ContentPublishing>(
   const select = (v: Visibility) => (v.publicOnly ? cfg.publicSelect : DASHBOARD_SELECT);
   const visibleTo = (v: Visibility) => (v.publicOnly ? PUBLISHED_ONLY : {});
 
-  const emit = (type: string, ctx: TenantContext, actor: Actor, id: string) =>
-    eventBus.publish({ type, actor, tenantId: ctx.tenantId, target: { type: cfg.label, id } });
+  // Audit metadata names the resource only: never the payload.
+  const emit = (
+    type: string,
+    ctx: TenantContext,
+    actor: Actor,
+    id?: string,
+    extra: { count?: number } = {},
+  ) =>
+    eventBus.publish({
+      type,
+      actor,
+      tenantId: ctx.tenantId,
+      target: { type: cfg.label, id },
+      metadata: { resource: cfg.label, ...extra },
+    });
+
+  /** Public lists default to manual order; newest first among equal positions. */
+  const sortOf = (sort: string): Record<string, 1 | -1> => {
+    const order = toSort(sort);
+    return "sortOrder" in order ? { ...order, createdAt: -1 } : order;
+  };
 
   const withPublishedAt = (input: ContentInput, previous?: string): ContentInput =>
     input.status === CONTENT_STATUS.PUBLISHED && previous !== CONTENT_STATUS.PUBLISHED
@@ -82,7 +101,7 @@ export const createContentService = <T extends ContentPublishing>(
         filter: { ...visibleTo(v), ...searchFilter(q, cfg.searchFields) },
         page,
         limit,
-        sort: toSort(sort),
+        sort: sortOf(sort),
         select: select(v),
       });
     },
@@ -108,6 +127,7 @@ export const createContentService = <T extends ContentPublishing>(
           : await repo.create(ctx, data as Partial<T>);
 
       const id = String(created._id);
+      await emit("content.created", ctx, actor, id);
       if (input.status === CONTENT_STATUS.PUBLISHED) await emit("content.published", ctx, actor, id);
       return service.getById(ctx, id, { publicOnly: false });
     },
@@ -129,7 +149,11 @@ export const createContentService = <T extends ContentPublishing>(
         await repo.updateById(ctx, id, { $set: data });
       }
 
-      if (input.status && input.status !== existing.status) {
+      const statusChanged = Boolean(input.status && input.status !== existing.status);
+      // A pure publish toggle is recorded as published/unpublished only.
+      const otherFields = Object.keys(input).some((k) => k !== "status") || Boolean(file);
+      if (otherFields || !statusChanged) await emit("content.updated", ctx, actor, id);
+      if (statusChanged) {
         await emit(
           input.status === CONTENT_STATUS.PUBLISHED ? "content.published" : "content.unpublished",
           ctx,
@@ -138,6 +162,21 @@ export const createContentService = <T extends ContentPublishing>(
         );
       }
       return service.getById(ctx, id, { publicOnly: false });
+    },
+
+    /**
+     * Manual ordering: `sortOrder = position` for each id. All-or-nothing:
+     * if any id is unknown or belongs to another tenant, nothing changes (404).
+     */
+    async reorder(ctx: TenantContext, ids: string[], actor: Actor): Promise<{ updated: number }> {
+      const owned = await repo.count(ctx, { _id: { $in: ids } });
+      if (owned !== ids.length) throw ApiError.notFound(cfg.label);
+      const updated = await repo.bulkSetByIds(
+        ctx,
+        ids.map((id, index) => ({ id, set: { sortOrder: index } })),
+      );
+      await emit("content.reordered", ctx, actor, undefined, { count: ids.length });
+      return { updated };
     },
 
     async remove(ctx: TenantContext, id: string, actor: Actor): Promise<void> {

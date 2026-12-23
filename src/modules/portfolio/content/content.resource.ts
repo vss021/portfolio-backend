@@ -3,7 +3,21 @@ import { z } from "zod";
 
 import { type FileRules, validateFiles } from "@/shared/http/middleware/upload";
 import { validate } from "@/shared/http/middleware/validate";
-import { idParamSchema } from "@/shared/validation";
+import { idParamSchema, objectId } from "@/shared/validation";
+
+/** Max items in one reorder request. */
+export const MAX_REORDER_IDS = 1000; // matches the dashboard's list-all cap (10 pages × 100)
+
+/** `PUT /order` body: the full desired order of (a subset of) the tenant's items. */
+export const reorderSchema = z
+  .object({
+    ids: z
+      .array(objectId)
+      .min(1, "Send at least one id.")
+      .max(MAX_REORDER_IDS, `Up to ${MAX_REORDER_IDS} items can be ordered at once.`)
+      .refine((ids) => new Set(ids).size === ids.length, "Each id may appear only once."),
+  })
+  .strict();
 
 import { type ContentController } from "./content.controller";
 
@@ -45,6 +59,8 @@ export const clientContentRouter = (
 ): Router =>
   Router()
     .get("/", ...guards.read, validate({ query: r.schemas.list }), r.controller.list)
+    // Declared before "/:id" routes; sets sortOrder from the given id order.
+    .put("/order", ...guards.write, validate({ body: reorderSchema }), r.controller.reorder)
     .get("/:id", ...guards.read, validate({ params: idParamSchema }), r.controller.get)
     .post(
       "/",

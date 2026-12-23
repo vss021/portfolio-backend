@@ -27,6 +27,12 @@ export const tenantAdminService = {
     return { ...tenant, keys: await tenantKeyService.listMetadata(id) };
   },
 
+  /** Rotates a tenant's publishable key; 404 for unknown tenants (no orphan keys). */
+  async rotateKey(id: string, opts: { actor: Actor; reason: string }) {
+    if (!(await Tenant.exists({ _id: id }).exec())) throw ApiError.notFound("Tenant");
+    return tenantKeyService.rotate(id, opts);
+  },
+
   async countByStatus(): Promise<Record<TenantStatus, number>> {
     const rows = await Tenant.aggregate<{ _id: TenantStatus; count: number }>([
       { $group: { _id: "$status", count: { $sum: 1 } } },
@@ -52,11 +58,13 @@ export const tenantAdminService = {
     if (input.status !== from && !canTransitionTenant(from, input.status)) {
       throw ApiError.conflict(`Cannot change a tenant from "${from}" to "${input.status}".`);
     }
-    const restricting =
-      input.status === TENANT_STATUS.SUSPENDED || input.status === TENANT_STATUS.OFFBOARDING;
-    if (restricting && input.status !== from && !input.reason) {
-      throw ApiError.validation("A reason is required to suspend or offboard a tenant.", [
-        { field: "body.reason", message: "Reason is required." },
+    // Restricting or irreversible changes must say why (it goes to the audit log).
+    const needsReason = (
+      [TENANT_STATUS.SUSPENDED, TENANT_STATUS.OFFBOARDING, TENANT_STATUS.ARCHIVED] as TenantStatus[]
+    ).includes(input.status);
+    if (needsReason && input.status !== from && (input.reason?.length ?? 0) < 3) {
+      throw ApiError.validation("A reason is required to suspend, offboard or archive a tenant.", [
+        { field: "body.reason", message: "Give a reason (at least 3 characters)." },
       ]);
     }
 

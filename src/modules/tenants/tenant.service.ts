@@ -1,3 +1,4 @@
+import { type Actor, eventBus } from "@/shared/events";
 import { ApiError } from "@/shared/http";
 
 import { type ITenant, Tenant } from "./tenant.model";
@@ -31,9 +32,28 @@ export const tenantService = {
     return tenant;
   },
 
+  /** Client Admin: their own workspace settings (audited). */
+  async updateSettings(tenantId: string, input: { contactFormEnabled: boolean }, actor: Actor) {
+    const res = await Tenant.updateOne(
+      { _id: tenantId },
+      { $set: { "settings.contactFormEnabled": input.contactFormEnabled } },
+      { runValidators: true },
+    ).exec();
+    if (!res.matchedCount) throw ApiError.notFound("Tenant");
+    await eventBus.publish({
+      type: "tenant.settings_updated",
+      actor,
+      tenantId,
+      target: { type: "Tenant", id: tenantId },
+      metadata: { contactFormEnabled: input.contactFormEnabled },
+    });
+    return tenantService.getSummary(tenantId);
+  },
+
   async isContactFormEnabled(tenantId: string): Promise<boolean> {
     const tenant = await Tenant.findById(tenantId).select("settings.contactFormEnabled").lean().exec();
-    return tenant?.settings.contactFormEnabled === true;
+    // A missing flag (older documents) means enabled, matching the schema default.
+    return !!tenant && tenant.settings?.contactFormEnabled !== false;
   },
 
   async findIdBySlug(slug: string): Promise<{ id: string; name: string } | null> {

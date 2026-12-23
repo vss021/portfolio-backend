@@ -1,5 +1,6 @@
 import { Router } from "express";
 
+import { adminAuditRouter } from "@/modules/audit";
 import { adminLeadRouter } from "@/modules/leads";
 import { adminTenantRouter } from "@/modules/tenants";
 import { authorize, PERMISSIONS } from "@/shared/rbac";
@@ -11,4 +12,5 @@ export const adminRouter = (): Router =>
   Router()
     .get("/dashboard", authorize(PERMISSIONS.PLATFORM_DASHBOARD_READ), platformController.dashboard)
     .use("/leads", adminLeadRouter)
-    .use("/tenants", adminTenantRouter);
+    .use("/tenants", adminTenantRouter)
+    .use("/audit-events", adminAuditRouter);

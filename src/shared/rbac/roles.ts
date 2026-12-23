@@ -37,6 +37,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
     P.MESSAGES_READ,
     P.MESSAGES_DELETE,
     P.TENANT_KEY_READ,
+    P.TENANT_KEY_MANAGE_OWN,
     P.AUDIT_READ_TENANT,
     P.PROFILE_MANAGE_SELF,
   ],

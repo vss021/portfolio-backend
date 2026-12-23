@@ -1,7 +1,18 @@
 import { type UploadApiOptions, v2 as cloudinary } from "cloudinary";
 
 import { env } from "@/config/env";
+import { ApiError } from "@/shared/http/api-error";
 import { logger } from "@/shared/infra/logger";
+
+/** Turns a provider rejection (Error, `{ error: {...} }` or anything else) into a loggable summary. */
+const describeProviderError = (err: unknown): { message: string; httpCode?: number } => {
+  if (err instanceof Error) return { message: err.message };
+  const inner = (err as { error?: { message?: unknown; http_code?: unknown } } | null)?.error;
+  return {
+    message: typeof inner?.message === "string" ? inner.message : "Unknown storage error",
+    ...(typeof inner?.http_code === "number" && { httpCode: inner.http_code }),
+  };
+};
 
 cloudinary.config({
   cloud_name: env.CLOUDINARY_CLOUD_NAME,
@@ -43,11 +54,18 @@ export const mediaStorage = {
     target: { tenantId: string; kind: MediaKind },
     options: Pick<UploadApiOptions, "resource_type"> = {},
   ): Promise<MediaFile> {
-    const res = await cloudinary.uploader.upload(file.tempFilePath, {
-      folder: tenantFolder(target.tenantId, target.kind),
-      resource_type: options.resource_type ?? "image",
-    });
-    return { public_id: res.public_id, url: res.secure_url };
+    try {
+      const res = await cloudinary.uploader.upload(file.tempFilePath, {
+        folder: tenantFolder(target.tenantId, target.kind),
+        resource_type: options.resource_type ?? "image",
+      });
+      return { public_id: res.public_id, url: res.secure_url };
+    } catch (err) {
+      // The SDK rejects with plain objects ({ error: { message, http_code } }), not Errors.
+      const cause = describeProviderError(err);
+      logger.error("Media upload failed", { kind: target.kind, tenantId: target.tenantId, cause });
+      throw new ApiError("STORAGE_UNAVAILABLE", "The file could not be stored right now. Please try again.");
+    }
   },
 
   /**

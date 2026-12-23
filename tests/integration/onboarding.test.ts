@@ -151,6 +151,22 @@ describe("lead lifecycle", () => {
     expect((await move(id, { stage: "contacted" })).status).toBe(200); // resume
   });
 
+  it("clears the pause reason when the lead resumes", async () => {
+    const id = await createLead();
+    await move(id, { stage: "contacted", note: "Called" });
+    await move(id, { stage: "no_response", reason: "No answer twice" });
+    expect((await Lead.findById(id).lean())?.closedReason).toBe("No answer twice");
+    const resumed = await move(id, { stage: "contacted" });
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.data.closedReason).toBeUndefined();
+    expect(resumed.body.data.stageBeforePause).toBeUndefined();
+
+    // A paused lead closed with a new reason keeps that reason.
+    await move(id, { stage: "on_hold", reason: "Travelling" });
+    const rejected = await move(id, { stage: "rejected", reason: "Went elsewhere" });
+    expect(rejected.body.data.closedReason).toBe("Went elsewhere");
+  });
+
   it("serves a board grouped by stage and a filtered table", async () => {
     const a = await createLead();
     await submit({ ...booking, email: "other@prospect.test", name: "Other" });
@@ -178,13 +194,10 @@ describe("client invitation (the only way to complete a lead)", () => {
     if (!match) throw new Error("no invitation email sent");
     return match[1]!;
   };
-  const temporaryPasswordFromEmail = (): string =>
-    vi
-      .mocked(mailer.send)
-      .mock.calls.at(-1)![0]
-      .text.match(/Temporary password:\s+(\S+)/)![1]!;
+  const CHOSEN_PASSWORD = "Chosen-Passw0rd";
   const invitation = (token: string) => request(app).get(`${API}/public/invitations/${token}`);
-  const accept = (token: string) => request(app).post(`${API}/public/invitations/${token}/accept`);
+  const accept = (token: string, body: Record<string, unknown> = { password: CHOSEN_PASSWORD }) =>
+    request(app).post(`${API}/public/invitations/${token}/accept`).send(body);
 
   it("approval emails an invitation; accepting it creates the workspace and completes the lead", async () => {
     const id = await approvedLead();
@@ -205,8 +218,8 @@ describe("client invitation (the only way to complete a lead)", () => {
     const tenant = await Tenant.findOne({ approvedLeadId: id }).lean();
     expect(tenant).toMatchObject({ name: "Jane Designs", slug: "jane-designs", status: "provisioning" });
 
-    // The client signs in with the emailed temporary password and lands in their workspace.
-    const client = await loginAs(booking.email, temporaryPasswordFromEmail());
+    // The client signs in with the password they chose and lands in their workspace.
+    const client = await loginAs(booking.email, CHOSEN_PASSWORD);
     expect((await client.get(`${API}/auth/me`)).body.data.tenant.slug).toBe("jane-designs");
     expect((await client.get(`${API}/client/portfolio/profile`)).body.data.fullName).toBe(booking.name);
 
@@ -214,6 +227,25 @@ describe("client invitation (the only way to complete a lead)", () => {
     expect((await accept(token)).body.code).toBe("INVITATION_INVALID");
     expect((await invitation(token)).status).toBe(404);
     expect(await Tenant.countDocuments()).toBe(1);
+  });
+
+  it("requires a password that meets the policy; a refused attempt does not use up the invitation", async () => {
+    await approvedLead();
+    const token = inviteToken();
+    for (const bad of [
+      {},
+      { password: "" },
+      ...["short1A", "alllowercase1", "NoDigitsHere"].map((p) => ({ password: p })),
+    ]) {
+      const res = await accept(token, bad);
+      expect(res.status, JSON.stringify(bad)).toBe(400);
+      expect(res.body.errors[0].field).toBe("body.password");
+    }
+    expect(await Tenant.countDocuments()).toBe(0);
+    expect((await accept(token)).status).toBe(201);
+    // No credentials were emailed.
+    const texts = vi.mocked(mailer.send).mock.calls.map(([m]) => m.text);
+    expect(texts.join("\n")).not.toMatch(/Temporary password|Chosen-Passw0rd/);
   });
 
   it("admins cannot complete or provision a lead themselves", async () => {
@@ -302,6 +334,30 @@ describe("tenant administration", () => {
     expect(
       (await ops.patch(`${API}/admin/tenants/${t.tenantId}/status`).send({ status: "provisioning" })).status,
     ).toBe(409);
+  });
+
+  it("archiving requires a reason and revokes every key", async () => {
+    const t = await makeTenant("Alpha");
+    const statusUrl = `${API}/admin/tenants/${t.tenantId}/status`;
+    await ops.patch(statusUrl).send({ status: "offboarding", reason: "Contract ended" });
+
+    for (const body of [{ status: "archived" }, { status: "archived", reason: "  x " }]) {
+      const res = await ops.patch(statusUrl).send(body);
+      expect(res.status).toBe(400);
+      expect(res.body.errors[0].field).toBe("body.reason");
+    }
+    expect((await Tenant.findById(t.tenantId).lean())?.status).toBe("offboarding");
+
+    const archived = await ops.patch(statusUrl).send({ status: "archived", reason: "Data exported" });
+    expect(archived.status).toBe(200);
+    expect(archived.body.data.keys.every((k: { status: string }) => k.status === "revoked")).toBe(true);
+  });
+
+  it("refuses to rotate keys of a tenant that does not exist", async () => {
+    const res = await ops
+      .post(`${API}/admin/tenants/507f1f77bcf86cd799439011/keys/rotate`)
+      .send({ reason: "Leaked" });
+    expect(res.status).toBe(404);
   });
 
   it("rotates a tenant key and returns the new token once", async () => {

@@ -45,17 +45,12 @@ export const leadNotifications = {
     return { label: "Invitation", to: lead.email, result };
   },
 
-  /** Sign-in link + temporary password, sent once the client accepted and the workspace exists. */
-  async workspaceReady(input: {
-    name: string;
-    workspaceName: string;
-    email: string;
-    temporaryPassword: string;
-  }): Promise<SentEmail> {
+  /** Confirmation + sign-in link once the workspace exists. Never contains credentials. */
+  async workspaceReady(input: { name: string; workspaceName: string; email: string }): Promise<SentEmail> {
     const result = await mailService.send(workspaceReady, input.email, {
       ...input,
       loginUrl: dashboardUrl("/login"),
     });
-    return { label: "Sign-in details", to: input.email, result };
+    return { label: "Workspace confirmation", to: input.email, result };
   },
 };

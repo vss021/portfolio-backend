@@ -8,29 +8,32 @@ What happens to every HTTP request, in order. The order is defined in `src/app.t
 flowchart TD
   A([Incoming request]) --> B["1 · requestContext<br/>assign X-Request-Id, start timer"]
   B --> C["2 · helmet<br/>security headers, CSP default-src 'none'"]
-  C --> D["3 · parsing<br/>compression · cookies · JSON ≤100kb · multipart ≤5MB → temp files"]
-  D --> E["cleanupTempFiles<br/>(deletes temp files when the response closes)"]
-  E --> F["sanitizeInput<br/>strip $-keys, dotted keys, __proto__"]
-  F --> G["apiLimiter<br/>300 req / 15 min / IP"]
-  G --> H{"4 · route family<br/>(v1.router)"}
+  C --> D["3 · parsing<br/>compression · cookies · JSON ≤100kb (no multipart here)"]
+  D --> F["sanitizeInput<br/>strip $-keys, dotted keys, __proto__"]
+  F --> G["4 · apiLimiter<br/>300 req / 15 min / IP"]
+  G --> U{"5 · multipartGate<br/>multipart?"}
+  U -- no --> H
+  U -- "yes, not an upload path" --> Q["415 UNSUPPORTED_MEDIA_TYPE<br/>(body never read)"] --> X
+  U -- "yes, upload path" --> UA["originGuard → authenticate<br/>→ parse ≤10MB/file, ≤12 files → temp files<br/>→ cleanupTempFiles → sanitizeInput"] --> H
+  H{"6 · route family<br/>(v1.router)"}
   H --> I["family-specific stages<br/>(see §2)"]
   I --> J["controller → service → repository"]
   J --> K(["respond() → JSON envelope"])
-  I -. error thrown .-> X["5 · errorHandler<br/>normalize → { success:false, code, message, requestId }"]
+  I -. error thrown .-> X["7 · errorHandler<br/>normalize → { success:false, code, message, requestId }"]
   J -. error thrown .-> X
   H -. no route .-> N["notFoundHandler → NOT_FOUND"] --> X
-  K --> L(["finish: access log line<br/>method · url · status · latency · requestId · userId · tenantId"])
+  K --> L(["finish: access log line<br/>method · url (secrets redacted) · status · latency · requestId · userId · tenantId"])
   X --> L
 ```
 
-| Stage              | Where                                       | Purpose                                                                                           |
-| ------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `requestContext`   | `shared/http/middleware/request-context.ts` | Correlation id (reuses a well-formed incoming `X-Request-Id`), echoes it, logs one line on finish |
-| `helmet`           | `app.ts`                                    | Strict headers for a pure JSON API                                                                |
-| parsing            | `app.ts`                                    | Small JSON bodies; large payloads only as multipart files on disk                                 |
-| `cleanupTempFiles` | `shared/http/middleware/upload.ts`          | Uploaded temp files never accumulate, whether the request succeeds or fails                       |
-| `sanitizeInput`    | `shared/http/middleware/security.ts`        | Defence in depth against NoSQL operator injection and prototype pollution                         |
-| `apiLimiter`       | `shared/http/middleware/rate-limit.ts`      | Baseline per-IP rate limit                                                                        |
+| Stage            | Where                                                  | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requestContext` | `shared/http/middleware/request-context.ts`            | Correlation id (reuses a well-formed incoming `X-Request-Id`), echoes it, logs one line on finish. Bearer secrets in the URL (password-reset and invitation tokens, `?token=`/`?key=`/`?password=`) are replaced with `[redacted]` by `redactUrl` (also used by the error handler).                                                                                                                                                                                                                                  |
+| `helmet`         | `app.ts`                                               | Strict headers for a pure JSON API                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| parsing          | `app.ts`                                               | Small JSON / urlencoded bodies only. Multipart is **not** parsed globally.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `sanitizeInput`  | `shared/http/middleware/security.ts`                   | Defence in depth against NoSQL operator injection and prototype pollution                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `apiLimiter`     | `shared/http/middleware/rate-limit.ts`                 | Baseline per-IP rate limit, before any expensive work                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `multipartGate`  | `shared/http/middleware/upload.ts` (wired in `app.ts`) | Multipart is accepted only on upload paths (`/client/*`, legacy content writes, legacy profile update); elsewhere → **415** without reading the body. On upload paths `originGuard` and `authenticate` run **before** parsing, so anonymous or cross-site requests never get temp files written. Limits: 10 MB per file (the largest rule), 12 files, 30 fields; `cleanupTempFiles` deletes temp files when the response closes. `authenticate` is idempotent, so the family's own `authenticate` does not re-query. |
 
 ## 2. Route families
 
@@ -91,15 +94,16 @@ sequenceDiagram
   participant DB as MongoDB
   participant E as eventBus → audit
 
+  Note over D,G: multipartGate already ran originGuard + authenticate before parsing the files (§1);<br/>both are idempotent here.
   D->>G: POST + cookie, Origin: dashboard
   G->>A: Origin is allowlisted (else 403 ORIGIN_NOT_ALLOWED)
-  A->>A: verify JWT (issuer, audience, HS256, expiry)
-  A->>DB: user role / tenantId / isActive / passwordChangedAt
-  A->>Z: req.user = { id, role, tenantId }
+  A->>A: verify JWT (issuer, audience, HS256, expiry, jti present)
+  A->>DB: user role / tenantId / isActive / passwordChangedAt<br/>+ session(jti) exists, unrevoked, unexpired
+  A->>Z: req.user = { id, role, tenantId, sessionId }
   Z->>TA: role grants portfolio:write (else 403)
   TA->>DB: tenant status → policy.dashboardWrite? (else 403 TENANT_READ_ONLY)
   TA->>V: req.tenantContext = { tenantId, source: "session" }
-  V->>C: file type/size OK; body parsed by Zod (unknown keys stripped)
+  V->>C: file type/size OK, content matches type (magic bytes; SVG has no script); body parsed by Zod
   C->>S: create(ctx, body, actor, file)
   S->>S: prepareCreate → unique slug within tenant
   S->>M: upload → tenants/<tenantId>/projects/…
@@ -124,7 +128,7 @@ sequenceDiagram
 2. **Replaces** `req.params/query/body` with the parsed output, so handlers only see whitelisted fields. This is what blocks mass assignment (`role`, `tenantId`, `status` where not allowed).
 3. Collects every issue and fails with `VALIDATION_FAILED`, listing all field errors.
 
-`validateFiles({ field: { kind, required, maxSizeMB } })` checks presence, MIME type and size before any upload happens.
+`validateFiles({ field: { kind, required, maxSizeMB } })` checks presence, MIME type, size **and content** before any upload happens: the first bytes must match the declared type (PNG/JPEG/GIF/WEBP/AVIF/PDF/DOC/DOCX signatures), and SVGs are rejected if they contain `<script>`, `on*=` handlers, `javascript:` URLs, `<foreignObject>`, `<iframe|embed|object>` or `<!ENTITY>`.
 
 ## 4. Error lifecycle
 
@@ -169,3 +173,16 @@ The limiter store is in-memory (per process). Switch to a shared store before ru
 ## 7. Process lifecycle
 
 `main.ts`: connect to MongoDB → build the app → listen. On `SIGTERM`/`SIGINT` it stops accepting connections, drains in-flight requests, closes MongoDB and exits; a 10 s timer forces exit if draining hangs. Unhandled rejections and uncaught exceptions are logged and trigger the same graceful shutdown with exit code 1 (the process manager restarts it). `keepAliveTimeout` (65 s) exceeds typical load-balancer idle timeouts to avoid sporadic 502s.
+
+## 8. Sessions
+
+Session JWTs (httpOnly cookie `token`, or `Authorization: Bearer`) carry a `jti`. Each `jti` has a server-side record in the `sessions` collection (`modules/auth/session.model.ts`: userId, createdAt, lastSeenAt, expiresAt, userAgent, ip, revokedAt; a TTL index removes it at expiry). `authenticate` accepts a token only if its session exists for that user, is unrevoked and unexpired, and writes `lastSeenAt` at most every 5 minutes.
+
+| Event                                                | Effect                                                                                                              |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `POST /auth/login` (and legacy `/user/login`)        | new session                                                                                                         |
+| `POST /auth/logout` (and legacy `POST /user/logout`) | revokes the current session (if the cookie is genuine, even when expired), clears the cookie; audited `auth.logout` |
+| `POST /auth/logout-all`                              | revokes **every** session of the user, including the caller; clears the cookie; audited `auth.logout_all`           |
+| `PUT /auth/password`                                 | revokes all sessions, then starts a fresh one for the caller (stays signed in)                                      |
+| password reset                                       | revokes all sessions, then starts a fresh one                                                                       |
+| token without `jti` (issued before sessions existed) | rejected once with 401 "Your session has ended. Please sign in again."                                              |

@@ -1,14 +1,20 @@
 import { type Request, type Response } from "express";
-import { type z } from "zod";
+import { z } from "zod";
 
-import { type authSchemas, authService, sessionCookie } from "@/modules/auth";
+import { type authSchemas, authService, sessionCookie, sessionMetaOf } from "@/modules/auth";
 import { profileFilesOf, profileService, updateProfileSchema } from "@/modules/portfolio";
 import { userService } from "@/modules/users";
 import { actorOf, ApiError, asyncHandler, respond } from "@/shared/http";
 import { email } from "@/shared/validation";
 
-/** The old dashboard's profile form sends login email + profile fields together. */
-export const legacyProfileUpdateSchema = updateProfileSchema.extend({ email: email.optional() });
+/**
+ * The old dashboard's profile form sends login email + profile fields together.
+ * Changing the email requires `currentPassword`, exactly like /account/profile.
+ */
+export const legacyProfileUpdateSchema = updateProfileSchema.extend({
+  email: email.optional(),
+  currentPassword: z.string().max(128).optional(),
+});
 type LegacyProfileUpdate = z.infer<typeof legacyProfileUpdateSchema>;
 
 /**
@@ -28,7 +34,7 @@ const accountView = async (userId: string) => {
 
 export const legacyAccountController = {
   login: asyncHandler(async (req: Request<object, unknown, authSchemas.LoginInput>, res: Response) => {
-    const { user, token } = await authService.login(req.body, actorOf(req));
+    const { user, token } = await authService.login(req.body, actorOf(req), sessionMetaOf(req));
     sessionCookie.set(res, token);
     respond(res, 200, { message: "Login successful!", data: await accountView(user._id) });
   }),
@@ -39,7 +45,12 @@ export const legacyAccountController = {
 
   resetPassword: asyncHandler(
     async (req: Request<{ token: string }, unknown, authSchemas.ResetPasswordInput>, res: Response) => {
-      const { user, token } = await authService.resetPassword(req.params.token, req.body, actorOf(req));
+      const { user, token } = await authService.resetPassword(
+        req.params.token,
+        req.body,
+        actorOf(req),
+        sessionMetaOf(req),
+      );
       sessionCookie.set(res, token);
       respond(res, 200, { message: "Password reset successfully!", data: await accountView(user._id) });
     },
@@ -47,9 +58,11 @@ export const legacyAccountController = {
 
   /** Requires `requireTenantAccess("write")` upstream. */
   updateProfile: asyncHandler(async (req: Request<object, unknown, LegacyProfileUpdate>, res: Response) => {
-    const { email: newEmail, ...profile } = req.body;
+    const { email: newEmail, currentPassword, ...profile } = req.body;
     const userId = req.user!.id;
-    await userService.updateIdentity(userId, { email: newEmail, fullName: profile.fullName });
+    // Re-checks the password (400 without it), and is a no-op when the email is unchanged.
+    if (newEmail) await userService.changeEmail(userId, newEmail, currentPassword);
+    await userService.updateIdentity(userId, { fullName: profile.fullName });
     await profileService.update(req.tenantContext!, profile, profileFilesOf(req), actorOf(req));
     respond(res, 200, { message: "Profile updated!", data: await accountView(userId) });
   }),

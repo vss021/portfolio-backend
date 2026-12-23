@@ -1,6 +1,5 @@
 import {
   button,
-  callout,
   details,
   escape,
   heading,
@@ -15,29 +14,24 @@ import type { WorkspaceReadyData } from ".";
 
 export const html = (d: WorkspaceReadyData): string =>
   layout({
-    preheader: "Your sign-in details are inside. Change your password after signing in.",
+    preheader: "Your workspace is set up. Sign in with the password you just chose.",
     body: [
       heading("Your dashboard is ready"),
       paragraph(`Hi ${escape(d.name)},`),
       paragraph(
-        `Your workspace ${strong(d.workspaceName)} is set up. Use the details below to sign in and start building your portfolio.`,
+        `Your workspace ${strong(d.workspaceName)} is set up. Sign in with your email and the password you chose when you accepted the invitation.`,
       ),
-      details([
-        { label: "Sign-in email", value: d.email },
-        { label: "Temporary password", value: d.temporaryPassword, mono: true },
-      ]),
+      details([{ label: "Sign-in email", value: d.email }]),
       button("Sign in to your dashboard", d.loginUrl),
-      callout(
-        "<strong>Keep this password private.</strong> It's temporary: please change it right after signing in (Settings → My profile → Password).",
-        "warn",
-      ),
       paragraph("<strong>Getting started</strong>"),
       steps([
-        "Sign in and change your password.",
         "Fill in your profile: photo, headline and about.",
         "Add projects, skills and your timeline, then publish.",
+        "Connect your site from Site connection.",
       ]),
-      muted(`Button not working? Copy this link into your browser: ${link(d.loginUrl, d.loginUrl)}`),
+      muted(
+        `Forgot the password you chose? Use "Forgot password" on the sign-in page. Button not working? Copy this link into your browser: ${link(d.loginUrl, d.loginUrl)}`,
+      ),
     ].join(""),
     footer: "You're receiving this because a portfolio workspace was created for you.",
   });

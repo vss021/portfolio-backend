@@ -27,12 +27,23 @@ export const stringArg = (args: CliArgs, name: string): string | undefined => {
 };
 
 /**
- * Connects (without auto-indexing), registers event subscribers, runs `main`,
+ * Runs `guard` (before any connection: refuse unsafe targets), connects
+ * (without auto-indexing), registers event subscribers, runs `main`,
  * disconnects, and sets a non-zero exit code on failure.
  */
-export const runScript = (main: (args: CliArgs) => Promise<void>): void => {
+export const runScript = (
+  main: (args: CliArgs) => Promise<void>,
+  opts: { guard?: (args: CliArgs) => void } = {},
+): void => {
   registerAuditSubscriber();
   const args = parseArgs();
+  try {
+    opts.guard?.(args);
+  } catch (err) {
+    console.error("❌ ", err instanceof Error ? err.message : err);
+    process.exitCode = 1;
+    return;
+  }
   connectDatabase({ autoIndex: false })
     .then(() => main(args))
     .then(disconnectDatabase)

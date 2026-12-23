@@ -1,22 +1,29 @@
 import compression from "compression";
 import cookieParser from "cookie-parser";
 import express, { type Application } from "express";
-import fileUpload from "express-fileupload";
 import helmet from "helmet";
-import os from "os";
 
 import { env } from "@/config/env";
 import { v1Router } from "@/http/v1.router";
 import { registerAuditSubscriber } from "@/modules/audit";
+import { authenticate } from "@/modules/auth";
 import { errorHandler, notFoundHandler } from "@/shared/http/middleware/error-handler";
 import { apiLimiter } from "@/shared/http/middleware/rate-limit";
 import { requestContext } from "@/shared/http/middleware/request-context";
-import { corsPolicy, sanitizeInput } from "@/shared/http/middleware/security";
-import { cleanupTempFiles } from "@/shared/http/middleware/upload";
+import { corsPolicy, originGuard, sanitizeInput } from "@/shared/http/middleware/security";
+import { multipartGate } from "@/shared/http/middleware/upload";
 
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
-/** Enough for a full project gallery batch (see MAX_GALLERY_IMAGES). */
-const MAX_FILES_PER_REQUEST = 12;
+/**
+ * Paths under /api/v1 that accept multipart uploads: the client content API
+ * and the deprecated legacy content/profile writes. Everything else answers
+ * 415 to multipart without reading the body.
+ */
+const UPLOAD_PATHS = [
+  /^\/client\//,
+  /^\/(project|projects|skill|skills|timeline|timelines|softwareapplication|software-applications)(\/|$)/,
+  /^\/user\/(me\/profile\/update|update\/profile)\/?$/,
+];
+const acceptsUploads = (path: string) => UPLOAD_PATHS.some((re) => re.test(path));
 
 /**
  * Builds the Express application. Pure composition, no I/O: the server
@@ -46,34 +53,27 @@ export const createApp = (): Application => {
     }),
   );
 
-  // 3. Parsing: small JSON bodies; large payloads arrive only as multipart files
+  // 3. Parsing: small JSON bodies only. Multipart is parsed later, behind auth (step 5).
   app.use(compression());
   app.use(cookieParser());
   app.use(express.json({ limit: "100kb" }));
   app.use(express.urlencoded({ extended: false, limit: "100kb" }));
-  app.use(
-    fileUpload({
-      useTempFiles: true,
-      tempFileDir: os.tmpdir(),
-      limits: { fileSize: MAX_UPLOAD_BYTES, files: MAX_FILES_PER_REQUEST, fields: 30 },
-      abortOnLimit: true,
-      responseOnLimit: JSON.stringify({
-        success: false,
-        code: "PAYLOAD_TOO_LARGE",
-        message: "File is too large (max 5 MB).",
-      }),
-      safeFileNames: true,
-      preserveExtension: 4,
-    }),
-  );
-  app.use(cleanupTempFiles);
   app.use(sanitizeInput);
 
-  // 4. Routes (CORS, CSRF and tenant resolution are applied per route family)
+  // 4. Rate limiting, before any expensive work
   app.use("/api", apiLimiter);
+
+  // 5. Uploads: only on upload paths, only once the origin is trusted and the
+  //    session is valid; the parsed fields are then sanitized like JSON bodies.
+  app.use(
+    "/api/v1",
+    multipartGate({ accepts: acceptsUploads, before: [originGuard, authenticate], after: [sanitizeInput] }),
+  );
+
+  // 6. Routes (CORS, CSRF and tenant resolution are applied per route family)
   app.use("/api/v1", v1Router());
 
-  // 5. Errors: always last
+  // 7. Errors: always last
   app.use(notFoundHandler);
   app.use(errorHandler);
 
