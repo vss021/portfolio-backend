@@ -12,6 +12,8 @@ export interface IPortfolioProfile {
   /** Separate titles, typed one at a time under the name on the portfolio. */
   titles?: string[];
   aboutMe?: string;
+  /** What the owner offers clients ("What I can help with"); in display order. */
+  services?: { title: string; description?: string }[];
   /** Contact details are private (dashboard only) unless explicitly made public. */
   contactEmail?: string;
   phone?: string;
@@ -33,6 +35,16 @@ const profileSchema = new Schema<IPortfolioProfile>(
     headline: { type: String, trim: true, maxlength: 200 },
     titles: { type: [{ type: String, trim: true, maxlength: 60 }], default: undefined },
     aboutMe: { type: String, trim: true, maxlength: 5000 },
+    services: {
+      type: [
+        {
+          _id: false,
+          title: { type: String, required: true, trim: true, maxlength: 60 },
+          description: { type: String, trim: true, maxlength: 240 },
+        },
+      ],
+      default: undefined,
+    },
     contactEmail: { type: String, trim: true, lowercase: true },
     phone: { type: String, trim: true },
     showContactDetails: { type: Boolean, default: false },

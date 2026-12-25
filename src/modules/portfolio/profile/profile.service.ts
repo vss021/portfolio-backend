@@ -11,7 +11,7 @@ import { type UpdateProfileInput } from "./profile.schemas";
 const repo = new TenantRepository<IPortfolioProfile>(PortfolioProfile);
 
 const PUBLIC_FIELDS =
-  "fullName headline titles aboutMe avatar.url resume.url portfolioURL githubURL instagramURL twitterURL linkedInURL facebookURL seo showContactDetails contactEmail phone";
+  "fullName headline titles aboutMe services avatar.url resume.url portfolioURL githubURL instagramURL twitterURL linkedInURL facebookURL seo showContactDetails contactEmail phone";
 const DASHBOARD_FIELDS = "-__v -tenantId";
 
 export interface ProfileFiles {
